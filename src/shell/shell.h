@@ -130,6 +130,7 @@ void BarLauncherChanged();
 bool BarSearchAnchor(RECT* r);
 void BarShutdown();
 void BarRestoreTaskbar();
+bool SetupCommand(PWSTR cmd, int* code);
 void BarRestoreSavedTaskbar();
 void BarSetEnabled(bool on);
 bool BarEnabled();

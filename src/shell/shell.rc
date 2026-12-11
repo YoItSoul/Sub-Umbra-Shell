@@ -1,6 +1,9 @@
 #include <winver.h>
 #include "version.h"
 1 ICON "..\\..\\assets\\umbra.ico"
+LANGUAGE 0, 0
+2 RCDATA "..\\..\\bin\\umbra-index.exe"
+LANGUAGE 9, 1
 
 VS_VERSION_INFO VERSIONINFO
  FILEVERSION SHELL_VER_MAJOR,SHELL_VER_MINOR,SHELL_VER_PATCH,0

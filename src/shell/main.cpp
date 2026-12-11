@@ -1193,6 +1193,7 @@ void LauncherStartOpened() {
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int) {
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+  if (int code = 0; SetupCommand(cmd, &code)) return code;
   HANDLE single = CreateMutexW(nullptr, TRUE, L"Local\\UmbraShell");
   bool already = GetLastError() == ERROR_ALREADY_EXISTS;
   bool restore = wcsstr(cmd, L"--restore-taskbar") != nullptr, settings = wcsstr(cmd, L"--settings") != nullptr;
