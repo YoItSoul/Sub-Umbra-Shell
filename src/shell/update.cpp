@@ -2,18 +2,14 @@
 #include "version.h"
 #include <winhttp.h>
 #include <wtsapi32.h>
-extern "C" {
-#include "../../deps/monocypher/monocypher.h"
-}
+#include "signer.h"
 #pragma comment(lib, "winhttp.lib")
-#pragma comment(lib, "version.lib")
 #pragma comment(lib, "wtsapi32.lib")
 
 namespace {
 
-constexpr char kKey[] = "69f45ccc00940e82dd99e1e156c824b802dd6c9dc6794b7a370b94fa6d53d2ec";
 constexpr wchar_t kReleases[] = L"/YoItSoul/Sub-Umbra-Shell/releases/";
-constexpr wchar_t kUpdateFile[] = L"umbra-shell-update.txt";
+constexpr wchar_t kUpdateFile[] = L"update.txt";
 constexpr wchar_t kDownload[] = L"Sub-Umbra-Shell.exe";
 constexpr wchar_t kProduct[] = L"Sub Umbra Shell";
 constexpr DWORD kFirstCheckMs = 2 * 60 * 1000;
@@ -28,24 +24,6 @@ HANDLE wake = nullptr;
 std::atomic<bool> asked{false};
 std::atomic<ULONGLONG> lastCheck{0};
 
-bool Unhex(const std::string& s, uint8_t* out, size_t n) {
-  if (s.size() != n * 2) return false;
-  for (size_t i = 0; i < n; i++) {
-    auto v = [](char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1; };
-    int hi = v(s[i * 2]), lo = v(s[i * 2 + 1]);
-    if (hi < 0 || lo < 0) return false;
-    out[i] = (uint8_t)(hi * 16 + lo);
-  }
-  return true;
-}
-
-std::string Hex(const uint8_t* p, size_t n) {
-  static const char* d = "0123456789abcdef";
-  std::string s;
-  for (size_t i = 0; i < n; i++) { s += d[p[i] >> 4]; s += d[p[i] & 15]; }
-  return s;
-}
-
 int VerCmp(const std::string& a, const std::string& b) {
   int x[3] = {}, y[3] = {};
   sscanf_s(a.c_str(), "%d.%d.%d", &x[0], &x[1], &x[2]);
@@ -56,37 +34,18 @@ int VerCmp(const std::string& a, const std::string& b) {
 }
 
 struct Info {
-  std::string version, b2;
+  std::string version;
   size_t size = 0;
 };
 
-std::string Body(const Info& u) {
-  return "umbra-update 1\nversion " + u.version + "\nsize " + std::to_string(u.size) + "\nblake2b " + u.b2 + "\n";
-}
-
 bool Parse(const std::string& file, Info& u) {
-  uint8_t pk[32], sig[64];
-  if (!Unhex(kKey, pk, 32) || file.size() > 4096) return false;
-  const size_t s = file.rfind("sig ");
-  if (s == std::string::npos || file.size() < s + 4 + 128 || !Unhex(file.substr(s + 4, 128), sig, 64)) return false;
-  const std::string body = file.substr(0, s);
-  if (crypto_eddsa_check(sig, pk, (const uint8_t*)body.data(), body.size())) return false;
-  char ver[32] = {}, b2[129] = {};
+  if (file.size() > 256) return false;
+  char ver[32] = {};
   unsigned long long size = 0;
-  if (sscanf_s(body.c_str(), "umbra-update 1\nversion %31[0-9.]\nsize %llu\nblake2b %128[0-9a-f]\n", ver, (unsigned)sizeof ver, &size,
-               b2, (unsigned)sizeof b2) != 3)
-    return false;
+  if (sscanf_s(file.c_str(), "umbra-update 2\nversion %31[0-9.]\nsize %llu\n", ver, (unsigned)sizeof ver, &size) != 2) return false;
   u.version = ver;
   u.size = (size_t)size;
-  u.b2 = b2;
-  return u.b2.size() == 128 && u.size > 4096 && u.size < (64u << 20) && Body(u) == body;
-}
-
-bool Matches(const std::string& exe, const Info& u) {
-  if (exe.size() != u.size || exe.size() < 2 || exe[0] != 'M' || exe[1] != 'Z') return false;
-  uint8_t h[64];
-  crypto_blake2b(h, 64, (const uint8_t*)exe.data(), exe.size());
-  return Hex(h, 64) == u.b2;
+  return u.size > 4096 && u.size < (64u << 20) && file == "umbra-update 2\nversion " + u.version + "\nsize " + std::to_string(u.size) + "\n";
 }
 
 std::wstring Wide(const std::string& s) { return std::wstring(s.begin(), s.end()); }
@@ -147,20 +106,6 @@ bool WriteAll(const std::wstring& path, const std::string& data) {
   return ok;
 }
 
-bool ReadAll(const std::wstring& path, std::string& out) {
-  HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
-  if (f == INVALID_HANDLE_VALUE) return false;
-  LARGE_INTEGER size{};
-  bool ok = GetFileSizeEx(f, &size) && size.QuadPart < (64 << 20);
-  if (ok) {
-    out.resize((size_t)size.QuadPart);
-    DWORD got = 0;
-    ok = ReadFile(f, out.data(), (DWORD)out.size(), &got, nullptr) && got == out.size();
-  }
-  CloseHandle(f);
-  return ok;
-}
-
 std::wstring Folder() { return self.substr(0, self.find_last_of(L'\\')); }
 std::wstring OldFile() { return Folder() + L"\\umbra-shell.old.exe"; }
 
@@ -174,9 +119,7 @@ void Say(const std::wstring& text) {
 
 bool PutInPlace(const std::string& exe, const Info& u) {
   const std::wstring fresh = self + L".new", old = OldFile();
-  std::string check;
-  std::wstring version;
-  if (!WriteAll(fresh, exe) || !ReadAll(fresh, check) || !Matches(check, u) || !Names(fresh, kProduct, &version) || version != Wide(u.version)) {
+  if (!WriteAll(fresh, exe) || !signer::Release(fresh.c_str(), kProduct, Wide(u.version), true)) {
     DeleteFileW(fresh.c_str());
     return false;
   }
@@ -202,12 +145,12 @@ void Check() {
   std::string file, exe;
   Info u;
   if (!Get(std::wstring(kReleases) + L"latest/download/" + kUpdateFile, file, 4096)) return Say(L"Couldn't check for updates. It tries again later.");
-  if (!Parse(file, u)) return Say(L"The update's signature didn't check out, so it was ignored.");
+  if (!Parse(file, u)) return Say(L"The update file didn't make sense, so it was ignored.");
   if (VerCmp(u.version, SHELL_VERSION_STR) <= 0) return Say(L"Up to date");
   Say(L"Downloading " + Wide(u.version) + L"\u2026");
   if (!Get(std::wstring(kReleases) + L"download/v" + Wide(u.version) + L"/" + kDownload, exe, 64u << 20)) return Say(L"The download didn't finish. It tries again later.");
-  if (!Matches(exe, u)) return Say(L"The download didn't match its signature, so it was thrown away.");
-  if (!PutInPlace(exe, u)) return Say(L"The update couldn't be put in place. It tries again later.");
+  if (exe.size() != u.size || exe.compare(0, 2, "MZ") != 0) return Say(L"The download didn't finish. It tries again later.");
+  if (!PutInPlace(exe, u)) return Say(L"The download didn't pass its signature check, or couldn't be put in place. It tries again later.");
   {
     std::lock_guard<std::mutex> lock(mu);
     ready = Wide(u.version);
