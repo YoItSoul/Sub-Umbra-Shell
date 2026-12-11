@@ -2,8 +2,8 @@
 #include "../shell/version.h"
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION SHELL_VER_MAJOR,SHELL_VER_MINOR,SHELL_VER_PATCH,0
- PRODUCTVERSION SHELL_VER_MAJOR,SHELL_VER_MINOR,SHELL_VER_PATCH,0
+ FILEVERSION INDEX_VER_MAJOR,INDEX_VER_MINOR,INDEX_VER_PATCH,0
+ PRODUCTVERSION INDEX_VER_MAJOR,INDEX_VER_MINOR,INDEX_VER_PATCH,0
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS 0x40004L
@@ -20,8 +20,8 @@ BEGIN
             VALUE "LegalCopyright", "Copyright (C) 2026 Studio Black"
             VALUE "ProductName", "Sub Umbra Shell"
             VALUE "Comments", "Keeps the list of files that Umbra's launcher searches."
-            VALUE "FileVersion", SHELL_VERSION_STR
-            VALUE "ProductVersion", SHELL_VERSION_STR
+            VALUE "FileVersion", INDEX_VERSION_STR
+            VALUE "ProductVersion", INDEX_VERSION_STR
             VALUE "OriginalFilename", "umbra-index.exe"
         END
     END

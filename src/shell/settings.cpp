@@ -1,4 +1,5 @@
 #include "shell.h"
+#include "version.h"
 #include <psapi.h>
 #include <taskschd.h>
 #pragma comment(lib, "taskschd.lib")
@@ -13,7 +14,7 @@ constexpr wchar_t kRunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Ru
 constexpr float kW = 620, kTitleH = 44, kCapW = 46, kCapH = 32, kPad = 24, kRowH = 64, kHeadH = 44, kFootH = 48;
 constexpr float kToggleW = 40, kToggleH = 20, kSegW = 92, kSegH = 30, kButtonW = 92, kButtonH = 30;
 
-enum Id { kNone = 0, kClose, kMinimize, kBar, kFloating, kDocked, kAutoHide, kClock, kQuick, kStartup, kOpenFile, kQuit };
+enum Id { kNone = 0, kClose, kMinimize, kBar, kFloating, kDocked, kAutoHide, kClock, kQuick, kStartup, kOpenFile, kQuit, kAutoUpdate, kUpdate };
 
 struct Control {
   int id;
@@ -86,6 +87,7 @@ bool IsOn(int id) {
     case kClock: return w->s.clock;
     case kQuick: return w->s.quickSettings;
     case kStartup: return w->startup;
+    case kAutoUpdate: return w->s.autoUpdate;
   }
   return false;
 }
@@ -238,7 +240,17 @@ struct Painter {
     Theme(Row(L"Theme", L"Follows the Umbra browser: change it in Umbra's settings", true, 230));
     EndCard();
 
-    Section(L"Umbra Shell", 2);
+    Section(L"Umbra Shell", 4);
+    Toggle(kAutoUpdate, Row(L"Automatic updates", L"New versions install themselves when you lock your PC", true), true);
+    {
+      const std::wstring next = UpdateReady(), said = UpdateNote();
+      const bool index = next.empty() && UpdateIndexStale();
+      const std::wstring label = L"Version " SHELL_VERSION_WSTR;
+      const std::wstring desc = !next.empty() ? L"Version " + next + L" is ready"
+                              : index ? L"File search has an update. Windows will ask to allow it."
+                              : !said.empty() ? said : L"Sub Umbra Shell";
+      Button(kUpdate, !next.empty() ? L"Restart" : index ? L"Update" : L"Check", Row(label.c_str(), desc.c_str(), true));
+    }
     Button(kOpenFile, L"Open", Row(L"Settings file", L"settings.json, as text", true));
     Button(kQuit, L"Quit", Row(L"Quit Umbra Shell", L"Start and the taskbar go back to Windows until you sign in again", true), true);
     EndCard();
@@ -355,6 +367,22 @@ void Activate(int id) {
       ShellExecuteW(nullptr, nullptr, L"notepad.exe", (L"\"" + path + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
       return;
     }
+    case kAutoUpdate:
+      s.autoUpdate = !s.autoUpdate;
+      SaveShellSettings(s);
+      break;
+    case kUpdate:
+      if (!UpdateReady().empty()) {
+        DestroyWindow(w->hwnd);
+        UpdateRestart();
+        return;
+      }
+      if (UpdateIndexStale()) {
+        if (UpdateFileSearch()) UpdateIndexDone();
+      } else {
+        UpdateCheckNow();
+      }
+      break;
     case kQuit:
       DestroyWindow(w->hwnd);
       ShellQuit();
@@ -516,6 +544,10 @@ void SettingsOpen() {
   ShowWindow(w->hwnd, SW_SHOWNORMAL);
   SetForegroundWindow(w->hwnd);
   Paint();
+}
+
+void SettingsRefresh() {
+  if (w && w->hwnd) Paint();
 }
 
 void SettingsApplyTheme() {

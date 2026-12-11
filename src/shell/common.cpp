@@ -68,6 +68,7 @@ ShellSettings LoadShellSettings() {
   s.autoHide = ah < 0 ? L"" : ah ? L"on" : L"off";
   s.clock = Switch(JsonString(json, L"clock")) == 1;
   s.quickSettings = Switch(JsonString(json, L"quickSettings")) == 1;
+  s.autoUpdate = Switch(JsonString(json, L"autoUpdate")) != 0;
   return s;
 }
 
@@ -75,7 +76,8 @@ void SaveShellSettings(const ShellSettings& s) {
   auto onOff = [](bool v) { return v ? L"\"on\"" : L"\"off\""; };
   std::wstring j = L"{\n  \"bar\": " + std::wstring(onOff(s.bar)) + L",\n  \"barStyle\": \"" + (s.floating ? L"floating" : L"docked") + L"\"";
   if (!s.autoHide.empty()) j += L",\n  \"autoHide\": \"" + s.autoHide + L"\"";
-  j += L",\n  \"clock\": " + std::wstring(onOff(s.clock)) + L",\n  \"quickSettings\": " + onOff(s.quickSettings) + L"\n}\n";
+  j += L",\n  \"clock\": " + std::wstring(onOff(s.clock)) + L",\n  \"quickSettings\": " + onOff(s.quickSettings) +
+       L",\n  \"autoUpdate\": " + onOff(s.autoUpdate) + L"\n}\n";
   WriteUtf8File(ShellDataDir() + L"\\settings.json", j);
 }
 

@@ -71,6 +71,7 @@ struct ShellSettings {
   std::wstring autoHide;
   bool clock = false;
   bool quickSettings = false;
+  bool autoUpdate = true;
 };
 ShellSettings LoadShellSettings();
 void SaveShellSettings(const ShellSettings& s);
@@ -131,11 +132,26 @@ bool BarSearchAnchor(RECT* r);
 void BarShutdown();
 void BarRestoreTaskbar();
 bool SetupCommand(PWSTR cmd, int* code);
+std::wstring InstalledShellPath();
+std::wstring InstalledIndexPath();
+bool UpdateFileSearch();
+
+constexpr UINT WM_APP_UPDATE = WM_APP + 47;
+void UpdateStart();
+void UpdateCheckNow();
+void UpdateSession(WPARAM change);
+void UpdateRestart();
+std::wstring UpdateReady();
+std::wstring UpdateNote();
+bool UpdateIndexStale();
+void UpdateIndexDone();
+void SettingsRefresh();
 void BarRestoreSavedTaskbar();
 void BarSetEnabled(bool on);
 bool BarEnabled();
 bool BarAutoHide();
 Gfx& BarGfx();
+HWND ShellWindow();
 void ShellQuit();
 
 constexpr UINT WM_APP_BAR_PAINT = WM_APP + 43;

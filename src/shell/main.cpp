@@ -1041,6 +1041,12 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_APP_WINUP:
       if (g.visible) g.Hide(); else g.Show();
       return 0;
+    case WM_APP_UPDATE:
+      SettingsRefresh();
+      return 0;
+    case WM_WTSSESSION_CHANGE:
+      UpdateSession(wp);
+      return 0;
     case WM_APP_SWITCH:
       SwitcherKey((int)wp, (WPARAM)lp);
       return 0;
@@ -1175,6 +1181,7 @@ LONG WINAPI OnCrash(EXCEPTION_POINTERS*) {
 }
 
 void ShellQuit() { PostMessageW(g_hwnd, WM_CLOSE, 0, 0); }
+HWND ShellWindow() { return g_hwnd; }
 
 void LauncherToggle() {
   if (g.visible) g.Hide(); else g.Show();
@@ -1194,6 +1201,13 @@ void LauncherStartOpened() {
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int) {
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   if (int code = 0; SetupCommand(cmd, &code)) return code;
+  if (const wchar_t* after = wcsstr(cmd, L"--after ")) {
+    if (HANDLE old = OpenProcess(SYNCHRONIZE, FALSE, wcstoul(after + 8, nullptr, 10))) {
+      WaitForSingleObject(old, 15000);
+      CloseHandle(old);
+    }
+    cmd = (PWSTR)L"";
+  }
   HANDLE single = CreateMutexW(nullptr, TRUE, L"Local\\UmbraShell");
   bool already = GetLastError() == ERROR_ALREADY_EXISTS;
   bool restore = wcsstr(cmd, L"--restore-taskbar") != nullptr, settings = wcsstr(cmd, L"--settings") != nullptr;
@@ -1233,6 +1247,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int) {
   std::thread(WatchTheme, g.hwnd).detach();
   std::thread(HookThread).detach();
   if (settings) PostMessageW(g.hwnd, WM_APP_SETTINGS, 0, 0);
+  UpdateStart();
 
   MSG m;
   while (GetMessageW(&m, nullptr, 0, 0) > 0) {

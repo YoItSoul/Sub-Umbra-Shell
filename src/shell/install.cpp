@@ -328,6 +328,15 @@ int Uninstall() {
 
 }
 
+std::wstring InstalledShellPath() { return InstalledExe(); }
+std::wstring InstalledIndexPath() { return IndexDir() + L"\\umbra-index.exe"; }
+
+bool UpdateFileSearch() {
+  wchar_t user[512];
+  ULONG n = ARRAYSIZE(user);
+  return GetUserNameExW(NameSamCompatible, user, &n) && RunElevated(SelfPath(), L"--install-admin \"" + std::wstring(user) + L"\"");
+}
+
 bool SetupCommand(PWSTR cmd, int* code) {
   int argc = 0;
   LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);

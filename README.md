@@ -29,7 +29,7 @@
 
 ## Install
 
-[Download `Sub-Umbra-Shell.exe`](https://github.com/YoItSoul/Sub-Umbra-Shell/releases/latest) and run it.
+[Download `Sub-Umbra-Shell.exe`](https://github.com/YoItSoul/Sub-Umbra-Shell/releases/latest) and run it. It keeps itself up to date.
 To remove it, go to **Settings > Apps**.
 
 ## Also from Studio Black
@@ -40,4 +40,4 @@ If Sub Umbra Shell is useful to you, you can [support it on Ko-fi](https://ko-fi
 
 *Sub umbra* is Latin for "under the shadow", from Psalm 17:8: "hide me under the shadow of thy wings".
 
-GPL-3.0. Copyright (C) 2026 Studio Black.
+GPL-3.0; see [`NOTICE.md`](NOTICE.md). Copyright (C) 2026 Studio Black.
