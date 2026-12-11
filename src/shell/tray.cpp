@@ -64,6 +64,7 @@ struct Host {
   std::mutex mu;
   std::vector<Icon> icons;
   RECT button{};
+  RECT barRect{};
   uint64_t stamps = 0;
   std::thread thread;
   HWND wnd = nullptr, notify = nullptr;
@@ -140,9 +141,105 @@ LRESULT Forward(UINT msg, WPARAM wp, LPARAM lp) {
 
 constexpr size_t kAppBarData = 40;
 
+#pragma pack(push, 4)
+struct AppBarData32 {
+  DWORD cbSize;
+  DWORD hWnd;
+  UINT callback;
+  UINT edge;
+  RECT rc;
+  LONGLONG lParam;
+};
+#pragma pack(pop)
+static_assert(sizeof(AppBarData32) == kAppBarData);
+
+struct LocalBar {
+  HWND hwnd;
+  UINT edge;
+  RECT rc;
+};
+std::vector<LocalBar> localBars;
+
+void SetWorkAreas() {
+  EnumDisplayMonitors(
+      nullptr, nullptr,
+      [](HMONITOR mon, HDC, LPRECT, LPARAM) -> BOOL {
+        MONITORINFO mi{sizeof mi};
+        if (!GetMonitorInfoW(mon, &mi)) return TRUE;
+        RECT w = mi.rcMonitor;
+        for (const LocalBar& b : localBars) {
+          if (!IsWindow(b.hwnd)) continue;
+          const POINT mid{(b.rc.left + b.rc.right) / 2, (b.rc.top + b.rc.bottom) / 2};
+          if (MonitorFromPoint(mid, MONITOR_DEFAULTTONEAREST) != mon) continue;
+          switch (b.edge) {
+            case ABE_BOTTOM: w.bottom = std::min(w.bottom, std::max(b.rc.top, w.top)); break;
+            case ABE_TOP: w.top = std::max(w.top, std::min(b.rc.bottom, w.bottom)); break;
+            case ABE_LEFT: w.left = std::max(w.left, std::min(b.rc.right, w.right)); break;
+            case ABE_RIGHT: w.right = std::min(w.right, std::max(b.rc.left, w.left)); break;
+          }
+        }
+        if (!EqualRect(&w, &mi.rcWork)) SystemParametersInfoW(SPI_SETWORKAREA, 0, &w, SPIF_SENDCHANGE);
+        return TRUE;
+      },
+      0);
+}
+
+LRESULT LocalAppBar(DWORD abm, AppBarData32& d) {
+  const HWND h = ToHwnd(d.hWnd);
+  auto it = std::find_if(localBars.begin(), localBars.end(), [&](const LocalBar& b) { return b.hwnd == h; });
+  switch (abm) {
+    case ABM_NEW:
+      if (it == localBars.end()) localBars.push_back({h, ABE_BOTTOM, {}});
+      return TRUE;
+    case ABM_REMOVE:
+      if (it != localBars.end()) localBars.erase(it);
+      SetWorkAreas();
+      return TRUE;
+    case ABM_QUERYPOS:
+      return TRUE;
+    case ABM_SETPOS:
+      if (it == localBars.end()) it = localBars.insert(localBars.end(), {h, ABE_BOTTOM, {}});
+      it->edge = d.edge;
+      it->rc = d.rc;
+      SetWorkAreas();
+      return TRUE;
+    case ABM_GETSTATE:
+      return ABS_ALWAYSONTOP;
+    case ABM_GETTASKBARPOS: {
+      std::lock_guard<std::mutex> lock(t.mu);
+      d.rc = t.barRect;
+      d.edge = ABE_BOTTOM;
+      return TRUE;
+    }
+    case ABM_ACTIVATE:
+    case ABM_WINDOWPOSCHANGED:
+    case ABM_SETSTATE:
+      return TRUE;
+  }
+  return 0;
+}
+
 LRESULT AppBar(UINT msg, WPARAM wp, const COPYDATASTRUCT* cds) {
   HWND explorer = ExplorerTray();
-  if (!explorer) return 0;
+  if (!explorer) {
+    BYTE m[64];
+    memcpy(m, cds->lpData, 64);
+    DWORD abm = 0;
+    memcpy(&abm, m + kAppBarData, 4);
+    uint64_t shared64 = 0;
+    memcpy(&shared64, m + 48, 8);
+    HANDLE shared = (HANDLE)(ULONG_PTR)shared64;
+    void* mine = shared ? SHLockShared(shared, GetCurrentProcessId()) : nullptr;
+    AppBarData32 d{};
+    memcpy(&d, mine ? mine : m, kAppBarData);
+    LRESULT r = LocalAppBar(abm, d);
+    if (mine) {
+      memcpy(mine, &d, kAppBarData);
+      SHUnlockShared(mine);
+    }
+    return r;
+  }
+  localBars.clear();
   DWORD explorerPid = 0;
   GetWindowThreadProcessId(explorer, &explorerPid);
   BYTE m[64];
@@ -802,6 +899,10 @@ void TrayStop() {
     PostMessageW(t.wnd, WM_CLOSE, 0, 0);
     if (t.thread.joinable()) t.thread.join();
     t.wnd = t.notify = nullptr;
+    if (!localBars.empty()) {
+      localBars.clear();
+      SetWorkAreas();
+    }
   }
   std::lock_guard<std::mutex> lock(t.mu);
   for (Icon& ic : t.icons)
@@ -827,6 +928,7 @@ void TrayPlace(const RECT& bar, const RECT& button) {
   if (!t.wnd) return;
   {
     std::lock_guard<std::mutex> lock(t.mu);
+    t.barRect = bar;
     if (EqualRect(&t.button, &button)) return;
     t.button = button;
   }

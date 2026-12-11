@@ -47,6 +47,7 @@ struct Poster : I {
 struct Mods {
   HWND bar = nullptr, msg = nullptr;
   bool clock = false, quick = false;
+  bool quickTemp = false;
   ComPtr<IDWriteTextFormat> fClock, fIcon, fTitle, fText, fSmall, fWeek, fDay, fPanelGlyph, fChevron;
   std::wstring time, date;
   float clockW = 0;
@@ -410,9 +411,11 @@ void PanelOpen(int kind, POINT anchor) {
   }
   pn.surface.enter = 10;
   PanelPlace(anchor);
-  SetForegroundWindow(pn.hwnd);
+  ForceForeground(pn.hwnd);
   PanelPaint();
 }
+
+void QuickStop();
 
 void PanelClose() {
   if (!pn.kind) return;
@@ -422,6 +425,10 @@ void PanelClose() {
   pn.br.Reset();
   pn.hots.clear();
   PostBar(1);
+  if (m.quickTemp) {
+    QuickStop();
+    m.quickTemp = false;
+  }
 }
 
 struct Draw {
@@ -790,13 +797,10 @@ void QuickStop() {
   m.brightness = -1;
 }
 
-}
-
-void ModulesSync(HWND bar, const ShellSettings& s) {
-  m.bar = bar;
-  const bool any = bar && (s.clock || s.quickSettings);
+void EnsureWindows() {
+  if (m.msg) return;
   HINSTANCE inst = GetModuleHandleW(nullptr);
-  if (any && !m.msg) {
+  {
     WNDCLASSEXW wc{sizeof wc};
     wc.hInstance = inst;
     wc.lpfnWndProc = MsgProc;
@@ -812,6 +816,14 @@ void ModulesSync(HWND bar, const ShellSettings& s) {
     pn.surface.hwnd = pn.hwnd;
     ApplyBackdrop(pn.hwnd, true);
   }
+}
+
+}
+
+void ModulesSync(HWND bar, const ShellSettings& s) {
+  m.bar = bar;
+  const bool any = bar && (s.clock || s.quickSettings);
+  if (any) EnsureWindows();
   const bool clock = any && s.clock, quick = any && s.quickSettings;
   if (clock && !m.clock) {
     m.clock = true;
@@ -821,9 +833,10 @@ void ModulesSync(HWND bar, const ShellSettings& s) {
     if (m.msg) KillTimer(m.msg, kClockTimer);
     if (pn.kind == kModClock) PanelClose();
   }
+  if (quick) m.quickTemp = false;
   if (quick && !m.quick) QuickStart();
-  else if (!quick && m.quick) QuickStop();
-  if (!any && m.msg) {
+  else if (!quick && m.quick && !m.quickTemp) QuickStop();
+  if (!any && m.msg && !m.quickTemp) {
     PanelClose();
     DestroyWindow(pn.hwnd);
     pn = Panel{};
@@ -838,7 +851,7 @@ void ModulesShutdown() { ModulesSync(nullptr, ShellSettings{}); }
 
 std::vector<ModuleSlot> ModulesSlots() {
   std::vector<ModuleSlot> s;
-  if (m.quick) s.push_back({kModQuick, std::max(40.f, QuickGlyphs().size() * 20.f + 16)});
+  if (m.quick && !m.quickTemp) s.push_back({kModQuick, std::max(40.f, QuickGlyphs().size() * 20.f + 16)});
   if (m.clock) s.push_back({kModClock, std::max(40.f, m.clockW)});
   return s;
 }
@@ -904,4 +917,27 @@ void ModulesApplyTheme() {
   if (!pn.hwnd) return;
   ApplyBackdrop(pn.hwnd, true);
   PanelPaint();
+}
+
+void ModulesQuickPanel() {
+  if (pn.kind == kModQuick) {
+    PanelClose();
+    return;
+  }
+  EnsureWindows();
+  if (!pn.hwnd) return;
+  if (!m.quick) {
+    m.quickTemp = true;
+    QuickStart();
+  }
+  PanelClose();
+  POINT pt;
+  GetCursorPos(&pt);
+  MONITORINFO mi{sizeof mi};
+  GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY), &mi);
+  RECT bar{};
+  LONG bottom = mi.rcWork.bottom;
+  if (BarSearchAnchor(&bar)) bottom = std::min(bottom, bar.top);
+  const float s = GetDpiForWindow(pn.hwnd) / 96.f;
+  PanelOpen(kModQuick, {mi.rcWork.right - (LONG)std::lround((kQuickW / 2 + 12) * s), bottom - (LONG)std::lround(12 * s)});
 }

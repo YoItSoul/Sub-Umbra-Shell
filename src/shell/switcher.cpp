@@ -7,11 +7,20 @@ constexpr UINT kShowAfterMs = 110;
 constexpr float kMaxCardW = 400, kMinCardW = 260, kTitleH = 34, kGap = 10, kPad = 16;
 constexpr int kMaxRows = 4;
 
+struct Part {
+  HWND hwnd = nullptr;
+  ComPtr<ID2D1Bitmap> icon;
+  HTHUMBNAIL thumb = nullptr;
+  D2D1_RECT_F at{};
+};
+
 struct Item {
   HWND hwnd = nullptr;
   std::wstring title;
   ComPtr<ID2D1Bitmap> icon;
   HTHUMBNAIL thumb = nullptr;
+  int group = -1;
+  std::vector<Part> parts;
 };
 
 struct Switcher {
@@ -20,12 +29,14 @@ struct Switcher {
   ComPtr<ID2D1SolidColorBrush> br;
   ComPtr<IDWriteTextFormat> fTitle;
   std::vector<Item> items;
+  std::vector<LayoutGroup> groups;
   int sel = 0, hover = -1;
   bool active = false, shown = false;
   float scale = 1, W = 0, H = 0;
   float cardW = kMinCardW, cardH = 0, thumbH = 0;
   int cols = 1;
   RECT mon{};
+  POINT shownAt{};
 } s;
 
 int Rows() { return s.items.empty() ? 0 : std::min(kMaxRows, ((int)s.items.size() + s.cols - 1) / s.cols); }
@@ -49,10 +60,44 @@ ComPtr<ID2D1Bitmap> WindowIcon(ID2D1DeviceContext* dc, HWND h) {
   return icon ? BitmapFromIcon(dc, BarGfx().wic.Get(), (HICON)icon) : nullptr;
 }
 
+void ShowThumb(HTHUMBNAIL t, float ax, float ay, float aw, float ah) {
+  SIZE src{};
+  if (FAILED(DwmQueryThumbnailSourceSize(t, &src)) || src.cx <= 0 || src.cy <= 0) return;
+  const float k = std::min(aw / src.cx, ah / src.cy), tw = src.cx * k, th = src.cy * k;
+  DWM_THUMBNAIL_PROPERTIES p{};
+  p.dwFlags = DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_OPACITY | DWM_TNP_SOURCECLIENTAREAONLY;
+  p.rcDestination = {(LONG)std::lround((ax + (aw - tw) / 2) * s.scale), (LONG)std::lround((ay + (ah - th) / 2) * s.scale),
+                     (LONG)std::lround((ax + (aw + tw) / 2) * s.scale), (LONG)std::lround((ay + (ah + th) / 2) * s.scale)};
+  p.fVisible = TRUE;
+  p.opacity = 255;
+  p.fSourceClientAreaOnly = FALSE;
+  DwmUpdateThumbnailProperties(t, &p);
+}
+
+void PlaceParts(Item& it, float ax, float ay, float aw, float ah) {
+  const LayoutGroup& grp = s.groups[it.group];
+  const float W = (float)(grp.work.right - grp.work.left), H = (float)(grp.work.bottom - grp.work.top);
+  if (W <= 0 || H <= 0) return;
+  const float k = std::min(aw / W, ah / H), ox = ax + (aw - W * k) / 2, oy = ay + (ah - H * k) / 2;
+  for (size_t j = 0; j < it.parts.size(); ++j) {
+    Part& p = it.parts[j];
+    const RECT& r = grp.rects[j];
+    p.at = D2D1::RectF(ox + (r.left - grp.work.left) * k + 2, oy + (r.top - grp.work.top) * k + 2, ox + (r.right - grp.work.left) * k - 2,
+                       oy + (r.bottom - grp.work.top) * k - 2);
+    if (!p.thumb && FAILED(DwmRegisterThumbnail(s.hwnd, p.hwnd, &p.thumb))) p.thumb = nullptr;
+    if (p.thumb) ShowThumb(p.thumb, p.at.left, p.at.top, p.at.right - p.at.left, p.at.bottom - p.at.top);
+  }
+}
+
 void PlaceThumbs() {
   for (int i = 0; i < (int)s.items.size(); ++i) {
     Item& it = s.items[i];
     if (i >= Visible()) break;
+    if (it.group >= 0) {
+      D2D1_RECT_F c = CardRect(i);
+      PlaceParts(it, c.left + 10, c.top + kTitleH, s.cardW - 20, s.thumbH);
+      continue;
+    }
     if (!it.thumb && FAILED(DwmRegisterThumbnail(s.hwnd, it.hwnd, &it.thumb))) it.thumb = nullptr;
     SIZE src{};
     if (!it.thumb || FAILED(DwmQueryThumbnailSourceSize(it.thumb, &src)) || src.cx <= 0 || src.cy <= 0) continue;
@@ -105,15 +150,30 @@ void Paint() {
       br->SetColor(Rgba(g_theme.accent));
       dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(c.left + 1, c.top + 1, c.right - 1, c.bottom - 1), 9, 9), br, 2);
     }
-    if (!it.icon) it.icon = WindowIcon(dc, it.hwnd);
     float tx = c.left + 12;
-    if (it.icon) {
-      dc->DrawBitmap(it.icon.Get(), D2D1::RectF(tx, c.top + 10, tx + 16, c.top + 26), 1, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
-      tx += 24;
+    if (it.group >= 0) {
+      for (Part& p : it.parts) {
+        if (!p.icon) p.icon = WindowIcon(dc, p.hwnd);
+        if (p.icon) {
+          dc->DrawBitmap(p.icon.Get(), D2D1::RectF(tx, c.top + 10, tx + 16, c.top + 26), 1, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+          tx += 20;
+        }
+        if (!p.thumb) {
+          br->SetColor(Rgba(0xffffff, 0.04f));
+          dc->FillRoundedRectangle(D2D1::RoundedRect(p.at, 4, 4), br);
+        }
+      }
+      if (tx > c.left + 12) tx += 4;
+    } else {
+      if (!it.icon) it.icon = WindowIcon(dc, it.hwnd);
+      if (it.icon) {
+        dc->DrawBitmap(it.icon.Get(), D2D1::RectF(tx, c.top + 10, tx + 16, c.top + 26), 1, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+        tx += 24;
+      }
     }
     br->SetColor(selected ? Rgba(0xffffff) : Rgba(0xc9c9d3));
     if (s.fTitle) dc->DrawTextW(it.title.c_str(), (UINT32)it.title.size(), s.fTitle.Get(), D2D1::RectF(tx, c.top + 3, c.right - 12, c.top + kTitleH - 1), br);
-    if (!it.thumb) {
+    if (it.group < 0 && !it.thumb) {
       br->SetColor(Rgba(0xffffff, 0.04f));
       dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(c.left + 10, c.top + kTitleH, c.right - 10, c.top + kTitleH + s.thumbH), 6, 6), br);
       if (it.icon) {
@@ -155,6 +215,7 @@ void Show() {
   s.H = Rows() * s.cardH + (Rows() - 1) * kGap + 2 * kPad;
   const int w = (int)std::lround(s.W * s.scale), h = (int)std::lround(s.H * s.scale);
   const int x = mi.rcWork.left + (mi.rcWork.right - mi.rcWork.left - w) / 2, y = mi.rcWork.top + (mi.rcWork.bottom - mi.rcWork.top - h) / 2;
+  GetCursorPos(&s.shownAt);
   SetWindowPos(s.hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
   s.shown = true;
   PlaceThumbs();
@@ -164,9 +225,13 @@ void Show() {
 void Close() {
   KillTimer(s.hwnd, kShowTimer);
   s.active = false;
-  for (Item& it : s.items)
+  for (Item& it : s.items) {
     if (it.thumb) DwmUnregisterThumbnail(it.thumb);
+    for (Part& p : it.parts)
+      if (p.thumb) DwmUnregisterThumbnail(p.thumb);
+  }
   s.items.clear();
+  s.groups.clear();
   s.hover = -1;
   if (s.shown) {
     s.shown = false;
@@ -184,10 +249,14 @@ void Select(int i) {
   Paint();
 }
 
-void Commit(WORD altVk) {
+void Commit(WORD altVk, HWND focus = nullptr) {
   HWND target = s.sel >= 0 && s.sel < (int)s.items.size() ? s.items[s.sel].hwnd : nullptr;
+  const int group = target ? s.items[s.sel].group : -1;
+  LayoutGroup grp = group >= 0 ? s.groups[group] : LayoutGroup{};
   Close();
-  if (target && IsWindow(target)) {
+  if (group >= 0) {
+    LayoutGroupShow(grp, focus ? focus : target);
+  } else if (target && IsWindow(target)) {
     if (IsIconic(target)) ShowWindow(target, SW_RESTORE);
     HWND fg = GetForegroundWindow();
     const DWORD me = GetCurrentThreadId(), them = fg ? GetWindowThreadProcessId(fg, nullptr) : 0;
@@ -202,6 +271,7 @@ void Commit(WORD altVk) {
 void CloseChosen() {
   if (s.sel < 0 || s.sel >= (int)s.items.size()) return;
   Item& it = s.items[s.sel];
+  if (it.group >= 0) return;
   PostMessageW(it.hwnd, WM_SYSCOMMAND, SC_CLOSE, 0);
   if (it.thumb) DwmUnregisterThumbnail(it.thumb);
   s.items.erase(s.items.begin() + s.sel);
@@ -212,8 +282,11 @@ void CloseChosen() {
   }
   if (s.sel >= (int)s.items.size()) s.sel = (int)s.items.size() - 1;
   s.shown = false;
-  for (Item& x : s.items)
+  for (Item& x : s.items) {
     if (x.thumb) { DwmUnregisterThumbnail(x.thumb); x.thumb = nullptr; }
+    for (Part& p : x.parts)
+      if (p.thumb) { DwmUnregisterThumbnail(p.thumb); p.thumb = nullptr; }
+  }
   Show();
 }
 
@@ -233,6 +306,10 @@ LRESULT CALLBACK SwitcherProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_MOUSEACTIVATE:
       return MA_NOACTIVATE;
     case WM_MOUSEMOVE: {
+      POINT pt;
+      GetCursorPos(&pt);
+      if (pt.x == s.shownAt.x && pt.y == s.shownAt.y) return 0;
+      s.shownAt = {-100000, -100000};
       int h = HitCard(GET_X_LPARAM(lp) / s.scale, GET_Y_LPARAM(lp) / s.scale);
       if (h != s.hover) {
         s.hover = h;
@@ -251,8 +328,12 @@ LRESULT CALLBACK SwitcherProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       int h = HitCard(GET_X_LPARAM(lp) / s.scale, GET_Y_LPARAM(lp) / s.scale);
       if (h >= 0) {
         s.sel = h;
+        HWND focus = nullptr;
+        const float x = GET_X_LPARAM(lp) / s.scale, y = GET_Y_LPARAM(lp) / s.scale;
+        for (Part& p : s.items[h].parts)
+          if (x >= p.at.left && x < p.at.right && y >= p.at.top && y < p.at.bottom) focus = p.hwnd;
         SwitcherHookDone();
-        Commit(0);
+        Commit(0, focus);
       }
       return 0;
     }
@@ -294,12 +375,48 @@ void SwitcherKey(int action, WPARAM arg) {
       if (!s.active) {
         if (!EnsureWindow()) return;
         s.items.clear();
-        for (HWND h : BarSwitchList()) {
-          Item it;
-          it.hwnd = h;
+        const std::vector<HWND> list = BarSwitchList();
+        s.groups = LayoutGroups(list);
+        const HWND front = GetAncestor(GetForegroundWindow(), GA_ROOTOWNER);
+        std::erase_if(s.groups, [&](const LayoutGroup& g) { return std::find(g.wins.begin(), g.wins.end(), front) != g.wins.end(); });
+        std::vector<bool> listed(s.groups.size());
+        auto title = [](HWND h) {
           wchar_t t[256] = {};
           GetWindowTextW(h, t, 256);
-          it.title = t;
+          return std::wstring(t);
+        };
+        for (HWND h : list) {
+          int gi = -1;
+          for (int k = 0; k < (int)s.groups.size(); ++k)
+            if (std::find(s.groups[k].wins.begin(), s.groups[k].wins.end(), h) != s.groups[k].wins.end()) gi = k;
+          Item it;
+          it.hwnd = h;
+          if (gi < 0) {
+            it.title = title(h);
+          } else {
+            if (listed[gi]) continue;
+            listed[gi] = true;
+            it.group = gi;
+            LayoutGroup& grp = s.groups[gi];
+            std::vector<size_t> order(grp.wins.size());
+            for (size_t k = 0; k < order.size(); ++k) order[k] = k;
+            std::sort(order.begin(), order.end(), [&](size_t x, size_t y) {
+              const RECT &a = grp.rects[x], &b = grp.rects[y];
+              return a.left != b.left ? a.left < b.left : a.top < b.top;
+            });
+            LayoutGroup sorted{{}, {}, grp.work};
+            for (size_t k : order) {
+              sorted.wins.push_back(grp.wins[k]);
+              sorted.rects.push_back(grp.rects[k]);
+              Part p;
+              p.hwnd = grp.wins[k];
+              it.parts.push_back(std::move(p));
+              if (!it.title.empty()) it.title += L"  \u00b7  ";
+              it.title += title(grp.wins[k]);
+            }
+            it.hwnd = grp.wins.front();
+            grp = std::move(sorted);
+          }
           s.items.push_back(std::move(it));
         }
         if (s.items.empty()) {

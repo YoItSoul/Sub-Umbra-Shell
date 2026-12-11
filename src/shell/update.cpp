@@ -215,6 +215,7 @@ void UpdateRestart() {
   if (!CreateProcessW(self.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) return;
   CloseHandle(pi.hThread);
   CloseHandle(pi.hProcess);
+  g_restarting = true;
   ShellQuit();
 }
 

@@ -1,9 +1,9 @@
 #pragma once
 #define SHELL_VER_MAJOR 0
 #define SHELL_VER_MINOR 1
-#define SHELL_VER_PATCH 3
-#define SHELL_VERSION_STR "0.1.3"
-#define SHELL_VERSION_WSTR L"0.1.3"
+#define SHELL_VER_PATCH 4
+#define SHELL_VERSION_STR "0.1.4"
+#define SHELL_VERSION_WSTR L"0.1.4"
 #define INDEX_VER_MAJOR 0
 #define INDEX_VER_MINOR 1
 #define INDEX_VER_PATCH 3

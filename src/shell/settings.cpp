@@ -14,7 +14,7 @@ constexpr wchar_t kRunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Ru
 constexpr float kW = 620, kTitleH = 44, kCapW = 46, kCapH = 32, kPad = 24, kRowH = 64, kHeadH = 44, kFootH = 48;
 constexpr float kToggleW = 40, kToggleH = 20, kSegW = 92, kSegH = 30, kButtonW = 92, kButtonH = 30;
 
-enum Id { kNone = 0, kClose, kMinimize, kBar, kFloating, kDocked, kAutoHide, kClock, kQuick, kStartup, kOpenFile, kQuit, kAutoUpdate, kUpdate };
+enum Id { kNone = 0, kClose, kMinimize, kBar, kFloating, kDocked, kAutoHide, kClock, kQuick, kStartup, kOpenFile, kQuit, kAutoUpdate, kUpdate, kLayouts, kLayoutFill, kSystemPopups, kWithoutExplorer, kLayoutHover };
 
 struct Control {
   int id;
@@ -88,6 +88,11 @@ bool IsOn(int id) {
     case kQuick: return w->s.quickSettings;
     case kStartup: return w->startup;
     case kAutoUpdate: return w->s.autoUpdate;
+    case kLayouts: return w->s.layouts;
+    case kLayoutFill: return w->s.layoutFill;
+    case kLayoutHover: return w->s.layoutHover;
+    case kSystemPopups: return w->s.systemPopups;
+    case kWithoutExplorer: return w->s.withoutExplorer;
   }
   return false;
 }
@@ -235,6 +240,13 @@ struct Painter {
     Toggle(kQuick, Row(L"Quick settings", L"Volume, Wi-Fi, Bluetooth and brightness in one panel", bar), bar);
     EndCard();
 
+    Section(L"Windows", 4);
+    Toggle(kLayouts, Row(L"Window layouts", L"Drag a window to the top for split screen, thirds or quarters; Win+arrows, Win+Z", true), true);
+    Toggle(kLayoutHover, Row(L"Layouts from the maximize button", L"Rest the pointer on a window's maximize button to pick a layout", w->s.layouts), w->s.layouts);
+    Toggle(kLayoutFill, Row(L"Fill the rest of the layout", L"After placing a window, offer your other windows for the empty spaces", w->s.layouts), w->s.layouts);
+    Toggle(kSystemPopups, Row(L"Volume, quick settings and Win+X", L"Umbra's own volume pop-up, Win+A and Win+X menu in place of Windows'", true), true);
+    EndCard();
+
     Section(L"Startup and look", 2);
     Toggle(kStartup, Row(L"Start with Windows", L"Starts when you sign in, beside Explorer", true), true);
     Theme(Row(L"Theme", L"Follows the Umbra browser: change it in Umbra's settings", true, 230));
@@ -370,6 +382,25 @@ void Activate(int id) {
     case kAutoUpdate:
       s.autoUpdate = !s.autoUpdate;
       SaveShellSettings(s);
+      break;
+    case kLayouts:
+    case kLayoutFill:
+    case kLayoutHover:
+      if (id == kLayouts) s.layouts = !s.layouts;
+      else if (id == kLayoutHover) s.layoutHover = !s.layoutHover;
+      else s.layoutFill = !s.layoutFill;
+      SaveShellSettings(s);
+      LayoutsSync(s);
+      break;
+    case kWithoutExplorer:
+      s.withoutExplorer = !s.withoutExplorer;
+      SaveShellSettings(s);
+      SystemSync(s);
+      break;
+    case kSystemPopups:
+      s.systemPopups = !s.systemPopups;
+      SaveShellSettings(s);
+      SystemSync(s);
       break;
     case kUpdate:
       if (!UpdateReady().empty()) {

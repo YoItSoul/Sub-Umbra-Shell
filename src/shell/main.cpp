@@ -365,6 +365,19 @@ LRESULT CALLBACK KeyboardHook(int code, WPARAM wp, LPARAM lp) {
           return 1;
         }
       }
+      if (g_layoutPicking && !g_winHeld) {
+        const int action = vk == VK_LEFT ? kLayLeft : vk == VK_RIGHT ? kLayRight : vk == VK_UP ? kLayUp : vk == VK_DOWN ? kLayDown
+                         : vk == VK_RETURN ? kLayEnter : vk == VK_ESCAPE ? kLayEsc
+                         : vk == VK_TAB ? (GetAsyncKeyState(VK_SHIFT) < 0 ? kLayLeft : kLayRight) : 0;
+        if (action) {
+          if (down) PostMessageW(g_hwnd, WM_APP_LAYOUT, action, 0);
+          return 1;
+        }
+      }
+      if (g_systemKeys && (vk == VK_VOLUME_MUTE || vk == VK_VOLUME_DOWN || vk == VK_VOLUME_UP)) {
+        if (down) PostMessageW(g_hwnd, WM_APP_VOLUME, vk, 0);
+        return 1;
+      }
       if (alt && !down && g_eatAltUp.exchange(false)) {
         SwitcherReleaseAlt((WORD)vk);
         return 1;
@@ -386,6 +399,21 @@ LRESULT CALLBACK KeyboardHook(int code, WPARAM wp, LPARAM lp) {
           return 1;
         }
         if (!sent) return 1;
+      } else if (g_winHeld && g_layoutKeys && (vk == VK_LEFT || vk == VK_RIGHT || vk == VK_UP || vk == VK_DOWN || vk == 'Z') &&
+                 GetAsyncKeyState(VK_SHIFT) >= 0 && GetAsyncKeyState(VK_CONTROL) >= 0 && GetAsyncKeyState(VK_MENU) >= 0) {
+        if (down) {
+          g_winCombo = true;
+          const int action = vk == VK_LEFT ? kLayWinLeft : vk == VK_RIGHT ? kLayWinRight : vk == VK_UP ? kLayWinUp : vk == VK_DOWN ? kLayWinDown : kLayWinZ;
+          PostMessageW(g_hwnd, WM_APP_LAYOUT, action, 0);
+        }
+        return 1;
+      } else if (g_winHeld && GetAsyncKeyState(VK_CONTROL) >= 0 && GetAsyncKeyState(VK_MENU) >= 0 &&
+                 SystemOwnsWinKey(vk, GetAsyncKeyState(VK_SHIFT) < 0)) {
+        if (down) {
+          g_winCombo = true;
+          PostMessageW(g_hwnd, WM_APP_WINKEY, vk, GetAsyncKeyState(VK_SHIFT) < 0);
+        }
+        return 1;
       } else if (down && g_winHeld && !g_winCombo) {
         g_winCombo = true;
         if (k->vkCode == 'L') {
@@ -420,21 +448,33 @@ namespace {
 constexpr UINT WM_APP_REHOOK = WM_APP + 40;
 std::atomic<DWORD> g_hookThread{0};
 
+LRESULT CALLBACK MouseHook(int code, WPARAM wp, LPARAM lp) {
+  if (code == HC_ACTION && wp == WM_MOUSEMOVE && g_layoutHover && !g_hoverPosted.exchange(true)) PostMessageW(g_hwnd, WM_APP_HOVER, 0, 0);
+  return CallNextHookEx(nullptr, code, wp, lp);
+}
+
 void HookThread() {
   SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
   MSG m;
   PeekMessageW(&m, nullptr, 0, 0, PM_NOREMOVE);
   g_hookThread = GetCurrentThreadId();
-  HHOOK h = SetWindowsHookExW(WH_KEYBOARD_LL, KeyboardHook, GetModuleHandleW(nullptr), 0);
+  HHOOK h = SetWindowsHookExW(WH_KEYBOARD_LL, KeyboardHook, GetModuleHandleW(nullptr), 0), mouse = nullptr;
+  auto mouseHook = [&] {
+    if (mouse) UnhookWindowsHookEx(mouse);
+    mouse = g_layoutHover ? SetWindowsHookExW(WH_MOUSE_LL, MouseHook, GetModuleHandleW(nullptr), 0) : nullptr;
+  };
+  mouseHook();
   SetTimer(nullptr, 0, 5000, nullptr);
   while (GetMessageW(&m, nullptr, 0, 0) > 0) {
     if (m.message == WM_TIMER && (g_winHeld || g_switching)) continue;
     if (m.message != WM_APP_REHOOK && m.message != WM_TIMER) continue;
+    mouseHook();
     if (h) UnhookWindowsHookEx(h);
     if (m.message == WM_APP_REHOOK) g_winHeld = g_winCombo = g_winSent = false;
     h = SetWindowsHookExW(WH_KEYBOARD_LL, KeyboardHook, GetModuleHandleW(nullptr), 0);
   }
   if (h) UnhookWindowsHookEx(h);
+  if (mouse) UnhookWindowsHookEx(mouse);
 }
 
 struct Launcher {
@@ -1050,6 +1090,18 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_APP_SWITCH:
       SwitcherKey((int)wp, (WPARAM)lp);
       return 0;
+    case WM_APP_LAYOUT:
+      LayoutsKey((int)wp);
+      return 0;
+    case WM_APP_VOLUME:
+      VolumeKey((int)wp);
+      return 0;
+    case WM_APP_HOVER:
+      LayoutsPointerMoved();
+      return 0;
+    case WM_APP_WINKEY:
+      SystemWinKey((DWORD)wp, lp != 0);
+      return 0;
     case WM_APP_LOCK:
       LockWorkStation();
       return 0;
@@ -1085,6 +1137,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       BarApplyTheme();
       SettingsApplyTheme();
       SwitcherApplyTheme();
+      LayoutsApplyTheme();
+      VolumeApplyTheme();
       return 0;
     case WM_TIMER:
       if (wp == kSearchTimer) SendFileSearch();
@@ -1122,6 +1176,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       g.Paint();
       return 0;
     case WM_DESTROY:
+      LayoutsSync(ShellSettings{});
       BarShutdown();
       PostQuitMessage(0);
       return 0;
@@ -1175,12 +1230,18 @@ bool CreateFonts() {
 
 LONG WINAPI OnCrash(EXCEPTION_POINTERS*) {
   BarRestoreTaskbar();
+  LayoutsRestoreSnap();
+  if (g_noExplorer) ExplorerStart();
   return EXCEPTION_CONTINUE_SEARCH;
 }
 
 }
 
 void ShellQuit() { PostMessageW(g_hwnd, WM_CLOSE, 0, 0); }
+
+void HookRefresh() {
+  if (DWORD t = g_hookThread) PostThreadMessageW(t, WM_APP_REHOOK, 0, 0);
+}
 HWND ShellWindow() { return g_hwnd; }
 
 void LauncherToggle() {
@@ -1240,6 +1301,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int) {
   SetUnhandledExceptionFilter(OnCrash);
   StartupMark(L"theme");
   if (!BarCreate(inst)) StartupMark(L"no bar", true);
+  LayoutsSync(LoadShellSettings());
+  SystemSync(LoadShellSettings());
 
   g_queryEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
   std::thread(IndexWorker, g.hwnd).detach();

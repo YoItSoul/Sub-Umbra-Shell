@@ -11,6 +11,7 @@ namespace {
 constexpr wchar_t kBarClass[] = L"UmbraBar";
 constexpr wchar_t kPeekClass[] = L"UmbraBarWindows";
 constexpr UINT WM_BAR_APPBAR = WM_APP + 20, WM_BAR_REFRESH = WM_APP + 21, WM_BAR_SETTINGS = WM_APP + 22;
+constexpr UINT WM_BAR_EXPLORER = WM_APP + 23;
 constexpr UINT_PTR kTrayHideTimer = 1, kAutoHideTimer = 3, kSlideTimer = 4, kTrayWaitTimer = 5;
 constexpr UINT kAutoHideDelayMs = 450, kSlideMs = 140;
 
@@ -77,6 +78,8 @@ struct Bar {
   HWND tray = nullptr;
   DWORD trayPid = 0;
   HWINEVENTHOOK trayHook = nullptr;
+  HANDLE explorerProc = nullptr, explorerWait = nullptr;
+  int trayWaits = 0;
   bool trayHidden = false, trayRevealed = false;
   UINT trayPrevState = ABS_ALWAYSONTOP;
 } b;
@@ -558,10 +561,27 @@ void CALLBACK OnTrayShown(HWINEVENTHOOK, DWORD, HWND h, LONG obj, LONG, DWORD, D
   if (h == b.tray) TrayKeepFirst();
 }
 
+void CALLBACK ExplorerEnded(PVOID bar, BOOLEAN) { PostMessageW((HWND)bar, WM_BAR_EXPLORER, 0, 0); }
+
+void UnwatchExplorer() {
+  if (b.explorerWait) UnregisterWaitEx(b.explorerWait, INVALID_HANDLE_VALUE);
+  if (b.explorerProc) CloseHandle(b.explorerProc);
+  b.explorerWait = b.explorerProc = nullptr;
+}
+
+void WatchExplorer() {
+  UnwatchExplorer();
+  b.explorerProc = OpenProcess(SYNCHRONIZE, FALSE, b.trayPid);
+  if (b.explorerProc && !RegisterWaitForSingleObject(&b.explorerWait, b.explorerProc, ExplorerEnded, b.hwnd, INFINITE, WT_EXECUTEONLYONCE))
+    b.explorerWait = nullptr;
+}
+
 void HideTaskbar() {
   b.tray = ExplorerTray();
   if (!b.tray) return;
+  g_noExplorer = false;
   GetWindowThreadProcessId(b.tray, &b.trayPid);
+  WatchExplorer();
   APPBARDATA abd{sizeof abd};
   abd.hWnd = b.tray;
   std::wstring saved = ReadUtf8File(g_markPath);
@@ -736,6 +756,24 @@ void RegisterAppBar() {
   SHAppBarMessage(ABM_NEW, &abd);
 }
 
+void Place();
+void MaybeAutoHide();
+
+void ExplorerGone() {
+  KillTimer(b.hwnd, kTrayWaitTimer);
+  UnwatchExplorer();
+  if (b.trayHook) UnhookWinEvent(b.trayHook);
+  b.trayHook = nullptr;
+  b.tray = nullptr;
+  b.trayRevealed = false;
+  g_noExplorer = true;
+  SystemSync(LoadShellSettings());
+  if (!TrayActive()) TrayStart(b.hwnd);
+  RegisterAppBar();
+  Place();
+  MaybeAutoHide();
+}
+
 void TrayAppeared() {
   KillTimer(b.hwnd, kTrayWaitTimer);
   HideTaskbar();
@@ -745,6 +783,8 @@ void TrayAppeared() {
   RegisterAppBar();
   Place();
   MaybeAutoHide();
+  SystemSync(LoadShellSettings());
+  ExplorerMaybeExit(5000);
 }
 
 D2D1_COLOR_F Hsl(float h, float s, float l) {
@@ -1151,7 +1191,7 @@ void MenuShow(int hit, std::vector<MenuItem> items, std::function<void(int)> don
   mn.open = true;
   mn.surface.enter = 8;
   PlaceAbove(mn.hwnd, AboveButton(hit), (int)std::lround(kMenuW * b.scale), (int)std::lround(MenuHeight() * b.scale), true);
-  SetForegroundWindow(mn.hwnd);
+  ForceForeground(mn.hwnd);
   MenuPaint();
 }
 
@@ -1206,6 +1246,37 @@ bool EnableShutdown() {
   return ok;
 }
 
+void SystemAction(int id) {
+  const DWORD reason = SHTDN_REASON_MAJOR_OTHER | SHTDN_REASON_FLAG_PLANNED;
+  auto open = [](const wchar_t* what, const wchar_t* verb = nullptr) {
+    return (INT_PTR)ShellExecuteW(nullptr, verb, what, nullptr, nullptr, SW_SHOWNORMAL) > 32;
+  };
+  switch (id) {
+    case 1: open(L"ms-settings:"); break;
+    case 2: open(L"explorer.exe"); break;
+    case 3: open(L"taskmgr.exe"); break;
+    case 4: SettingsOpen(); break;
+    case 5: SetAutoHide(!b.autoHide); break;
+    case 10: LockWorkStation(); break;
+    case 11: SetSuspendState(FALSE, FALSE, FALSE); break;
+    case 12: ExitWindowsEx(EWX_LOGOFF, reason); break;
+    case 13: EnableShutdown(); ExitWindowsEx(EWX_REBOOT, reason); break;
+    case 14: EnableShutdown(); ExitWindowsEx(EWX_SHUTDOWN | EWX_POWEROFF | EWX_HYBRID_SHUTDOWN, reason); break;
+    case 20: open(L"ms-settings:appsfeatures"); break;
+    case 21: open(L"ms-settings:powersleep"); break;
+    case 22: open(L"ms-settings:about"); break;
+    case 23: open(L"devmgmt.msc"); break;
+    case 24: open(L"ms-settings:network"); break;
+    case 25: open(L"diskmgmt.msc"); break;
+    case 26: open(L"compmgmt.msc"); break;
+    case 27: open(L"eventvwr.msc"); break;
+    case 28: if (!open(L"wt.exe")) open(L"powershell.exe"); break;
+    case 29: if (!open(L"wt.exe", L"runas")) open(L"powershell.exe", L"runas"); break;
+    case 30: ShowRunDialog(); break;
+    case 31: ShowDesktop(); break;
+  }
+}
+
 void UmbraMenu() {
   using K = MenuItem;
   MenuShow(kHitLauncher,
@@ -1220,21 +1291,7 @@ void UmbraMenu() {
             {K::Item, 12, L'\uE748', L"Sign out"},
             {K::Item, 13, L'\uE777', L"Restart"},
             {K::Item, 14, L'\uE7E8', L"Shut down"}},
-           [](int id) {
-             const DWORD reason = SHTDN_REASON_MAJOR_OTHER | SHTDN_REASON_FLAG_PLANNED;
-             switch (id) {
-               case 1: ShellExecuteW(nullptr, nullptr, L"ms-settings:", nullptr, nullptr, SW_SHOWNORMAL); break;
-               case 2: ShellExecuteW(nullptr, nullptr, L"explorer.exe", nullptr, nullptr, SW_SHOWNORMAL); break;
-               case 3: ShellExecuteW(nullptr, nullptr, L"taskmgr.exe", nullptr, nullptr, SW_SHOWNORMAL); break;
-               case 4: SettingsOpen(); break;
-               case 5: SetAutoHide(!b.autoHide); break;
-               case 10: LockWorkStation(); break;
-               case 11: SetSuspendState(FALSE, FALSE, FALSE); break;
-               case 12: ExitWindowsEx(EWX_LOGOFF, reason); break;
-               case 13: EnableShutdown(); ExitWindowsEx(EWX_REBOOT, reason); break;
-               case 14: EnableShutdown(); ExitWindowsEx(EWX_SHUTDOWN | EWX_POWEROFF | EWX_HYBRID_SHUTDOWN, reason); break;
-             }
-           });
+           SystemAction);
 }
 
 void MoreMenu() {
@@ -1555,8 +1612,10 @@ LRESULT CALLBACK BarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   if (msg == b.shellHookMsg && b.shellHookMsg) {
     HWND h = (HWND)lp;
     switch (wp & 0x7fff) {
-      case HSHELL_WINDOWCREATED:
       case HSHELL_WINDOWDESTROYED:
+        ExplorerMaybeExit(5000);
+        [[fallthrough]];
+      case HSHELL_WINDOWCREATED:
       case HSHELL_WINDOWREPLACED:
         QueueRefresh();
         break;
@@ -1576,9 +1635,14 @@ LRESULT CALLBACK BarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     Place();
     if (!TrayActive() && b.tray) TrayStart(b.hwnd);
     else TrayExplorerRestarted();
+    SystemSync(LoadShellSettings());
+    ExplorerMaybeExit(5000);
     return 0;
   }
   switch (msg) {
+    case WM_BAR_EXPLORER:
+      if (!ExplorerTray()) ExplorerGone();
+      return 0;
     case WM_APP_BAR_PAINT:
       Paint();
       if (wp == 1) MaybeAutoHide();
@@ -1608,6 +1672,8 @@ LRESULT CALLBACK BarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       bool floating = b.floating;
       LoadSettings();
       ModulesSync(hwnd, LoadShellSettings());
+      LayoutsSync(LoadShellSettings());
+      SystemSync(LoadShellSettings());
       Paint();
       int ah = Switch(b.autoHideSetting);
       bool autoHide = ah < 0 ? b.autoHide : ah == 1;
@@ -1642,7 +1708,10 @@ LRESULT CALLBACK BarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       if (wp == kTrayHideTimer) HideRevealedTray();
       if (wp == kAutoHideTimer) AutoHideNow();
       if (wp == kSlideTimer) SlideStep();
-      if (wp == kTrayWaitTimer && ExplorerTray()) TrayAppeared();
+      if (wp == kTrayWaitTimer) {
+        if (ExplorerTray()) TrayAppeared();
+        else if (++b.trayWaits >= 600) ExplorerGone();
+      }
       if (wp == kTipTimer) {
         KillTimer(hwnd, kTipTimer);
         if (tp.hit != kHitNone && tp.hit == b.hover) TipShow(tp.hit);
@@ -1811,8 +1880,14 @@ bool BarCreate(HINSTANCE inst) {
   StartupMark(L"bar: hooks");
   HideTaskbar();
   StartupMark(b.tray ? L"bar: Explorer's taskbar hidden" : L"bar: Explorer's taskbar not up yet");
-  if (!b.tray) SetTimer(b.hwnd, kTrayWaitTimer, 50, nullptr);
-  else TrayStart(b.hwnd);
+  if (b.tray) {
+    TrayStart(b.hwnd);
+  } else if (ExplorerRunning()) {
+    SetTimer(b.hwnd, kTrayWaitTimer, 50, nullptr);
+  } else {
+    g_noExplorer = true;
+    TrayStart(b.hwnd);
+  }
   b.autoHide = Switch(b.autoHideSetting) < 0 ? (b.trayPrevState & ABS_AUTOHIDE) != 0 : Switch(b.autoHideSetting) == 1;
   ApplyBackdrop(b.hwnd, Floating());
   std::thread(WatchSettings, b.hwnd).detach();
@@ -1858,7 +1933,7 @@ void BarRestoreTaskbar() {
     abd.hWnd = tray;
     abd.lParam = b.trayPrevState;
     SHAppBarMessage(ABM_SETSTATE, &abd);
-    ShowWindow(tray, SW_SHOW);
+    ShowWindowAsync(tray, SW_SHOW);
   }
   DeleteFileW(g_markPath);
 }
@@ -1885,12 +1960,23 @@ void BarShutdown() {
   }
   if (b.trayHook) UnhookWinEvent(b.trayHook);
   b.trayHook = nullptr;
+  UnwatchExplorer();
   DeregisterShellHookWindow(b.hwnd);
   if (b.edge) DestroyWindow(b.edge);
   b.edge = nullptr;
   APPBARDATA abd{sizeof abd};
   abd.hWnd = b.hwnd;
   SHAppBarMessage(ABM_REMOVE, &abd);
+  if (g_noExplorer && !g_restarting) {
+    std::wstring saved = ReadUtf8File(g_markPath);
+    if (!saved.empty()) {
+      b.trayPrevState = (UINT)_wtoi(saved.c_str());
+      b.trayHidden = true;
+    }
+    ExplorerStart();
+    for (int i = 0; i < 100 && !ExplorerTray(); ++i) Sleep(100);
+    g_noExplorer = false;
+  }
   BarRestoreTaskbar();
   HWND bar = b.hwnd;
   b.hwnd = nullptr;
@@ -1910,3 +1996,36 @@ void BarSetEnabled(bool on) {
 bool BarEnabled() { return b.hwnd != nullptr; }
 bool BarAutoHide() { return b.autoHide; }
 Gfx& BarGfx() { return b.gfx; }
+
+void BarWinXMenu() {
+  if (!b.hwnd) return;
+  if (mn.open && mn.hit == kHitLauncher) {
+    MenuClose(0);
+    return;
+  }
+  using K = MenuItem;
+  MenuShow(kHitLauncher,
+           {{K::Item, 20, L'\uE71D', L"Installed apps"},
+            {K::Item, 21, L'\uE945', L"Power options"},
+            {K::Item, 27, L'\uE7BA', L"Event Viewer"},
+            {K::Item, 22, L'\uE770', L"System"},
+            {K::Item, 23, L'\uE772', L"Device Manager"},
+            {K::Item, 24, L'\uE968', L"Network connections"},
+            {K::Item, 25, L'\uEDA2', L"Disk Management"},
+            {K::Item, 26, L'\uE7EF', L"Computer Management"},
+            {K::Item, 28, L'\uE756', L"Terminal"},
+            {K::Item, 29, L'\uE7EF', L"Terminal (Admin)"},
+            {K::Separator},
+            {K::Item, 3, L'\uE9D9', L"Task Manager"},
+            {K::Item, 1, L'\uE713', L"Settings"},
+            {K::Item, 2, L'\uEC50', L"File Explorer"},
+            {K::Item, 30, L'\uE7C4', L"Run"},
+            {K::Separator},
+            {K::Item, 12, L'\uE748', L"Sign out"},
+            {K::Item, 11, L'\uE708', L"Sleep"},
+            {K::Item, 13, L'\uE777', L"Restart"},
+            {K::Item, 14, L'\uE7E8', L"Shut down"},
+            {K::Separator},
+            {K::Item, 31, L'\uE7F4', L"Desktop"}},
+           SystemAction);
+}

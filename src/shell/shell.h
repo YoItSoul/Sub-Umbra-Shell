@@ -72,6 +72,11 @@ struct ShellSettings {
   bool clock = false;
   bool quickSettings = false;
   bool autoUpdate = true;
+  bool layouts = false;
+  bool layoutFill = false;
+  bool layoutHover = false;
+  bool systemPopups = false;
+  bool withoutExplorer = false;
 };
 ShellSettings LoadShellSettings();
 void SaveShellSettings(const ShellSettings& s);
@@ -200,6 +205,46 @@ void SwitcherHookDone();
 void SwitcherReleaseAlt(WORD altVk);
 std::vector<HWND> BarSwitchList();
 ComPtr<ID2D1Bitmap> BarWindowIcon(HWND h);
+
+constexpr UINT WM_APP_LAYOUT = WM_APP + 48;
+enum LayoutAction { kLayWinLeft = 1, kLayWinRight, kLayWinUp, kLayWinDown, kLayWinZ, kLayLeft, kLayRight, kLayUp, kLayDown, kLayEnter, kLayEsc };
+extern std::atomic<bool> g_layoutKeys;
+extern std::atomic<bool> g_layoutPicking;
+extern std::atomic<bool> g_layoutHover;
+extern std::atomic<bool> g_hoverPosted;
+constexpr UINT WM_APP_HOVER = WM_APP + 51;
+void LayoutsPointerMoved();
+void HookRefresh();
+void LayoutsSync(const ShellSettings& s);
+void LayoutsKey(int action);
+void LayoutsApplyTheme();
+void LayoutsRestoreSnap();
+
+struct LayoutGroup {
+  std::vector<HWND> wins;
+  std::vector<RECT> rects;
+  RECT work{};
+};
+std::vector<LayoutGroup> LayoutGroups(const std::vector<HWND>& frontFirst);
+void LayoutGroupShow(const LayoutGroup& grp, HWND focus);
+
+constexpr UINT WM_APP_VOLUME = WM_APP + 49, WM_APP_WINKEY = WM_APP + 50;
+extern std::atomic<bool> g_systemKeys;
+extern std::atomic<bool> g_noExplorer;
+void SystemSync(const ShellSettings& s);
+bool SystemOwnsWinKey(DWORD vk, bool shift);
+void SystemWinKey(DWORD vk, bool shift);
+void VolumeKey(int key);
+void VolumeApplyTheme();
+void ForceForeground(HWND h);
+void ShowRunDialog();
+void ShowDesktop();
+extern std::atomic<bool> g_restarting;
+void ExplorerMaybeExit(UINT afterMs);
+void ExplorerStart();
+bool ExplorerRunning();
+void ModulesQuickPanel();
+void BarWinXMenu();
 
 void SettingsOpen();
 void SettingsApplyTheme();

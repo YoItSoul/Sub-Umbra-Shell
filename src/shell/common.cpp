@@ -69,6 +69,11 @@ ShellSettings LoadShellSettings() {
   s.clock = Switch(JsonString(json, L"clock")) == 1;
   s.quickSettings = Switch(JsonString(json, L"quickSettings")) == 1;
   s.autoUpdate = Switch(JsonString(json, L"autoUpdate")) != 0;
+  s.layouts = Switch(JsonString(json, L"windowLayouts")) == 1;
+  s.layoutFill = Switch(JsonString(json, L"layoutFill")) == 1;
+  s.systemPopups = Switch(JsonString(json, L"systemPopups")) == 1;
+  s.layoutHover = Switch(JsonString(json, L"layoutHover")) == 1;
+  s.withoutExplorer = Switch(JsonString(json, L"withoutExplorer")) == 1;
   return s;
 }
 
@@ -77,7 +82,9 @@ void SaveShellSettings(const ShellSettings& s) {
   std::wstring j = L"{\n  \"bar\": " + std::wstring(onOff(s.bar)) + L",\n  \"barStyle\": \"" + (s.floating ? L"floating" : L"docked") + L"\"";
   if (!s.autoHide.empty()) j += L",\n  \"autoHide\": \"" + s.autoHide + L"\"";
   j += L",\n  \"clock\": " + std::wstring(onOff(s.clock)) + L",\n  \"quickSettings\": " + onOff(s.quickSettings) +
-       L",\n  \"autoUpdate\": " + onOff(s.autoUpdate) + L"\n}\n";
+       L",\n  \"autoUpdate\": " + onOff(s.autoUpdate) + L",\n  \"windowLayouts\": " + onOff(s.layouts) +
+       L",\n  \"layoutFill\": " + onOff(s.layoutFill) + L",\n  \"systemPopups\": " + onOff(s.systemPopups) +
+         L",\n  \"withoutExplorer\": " + onOff(s.withoutExplorer) + L",\n  \"layoutHover\": " + onOff(s.layoutHover) + L"\n}\n";
   WriteUtf8File(ShellDataDir() + L"\\settings.json", j);
 }
 
