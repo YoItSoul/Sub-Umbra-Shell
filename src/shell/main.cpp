@@ -842,6 +842,7 @@ void Launcher::Paint() {
     return;
   }
   swap->Present(1, 0);
+  Drew();
 }
 
 void Launcher::ApplyTheme() {
@@ -950,7 +951,9 @@ void Launcher::Activate(int index, bool openFolder, bool asAdmin, bool copyPath)
     CopyText(hwnd, it.kind == Kind::App ? it.name : it.target);
     return;
   }
-  if (openFolder && (it.kind == Kind::File || it.kind == Kind::Folder)) {
+  if (g_filesApp && (it.kind == Kind::Folder || (openFolder && it.kind == Kind::File))) {
+    FilesOpen(it.target);
+  } else if (openFolder && (it.kind == Kind::File || it.kind == Kind::Folder)) {
     if (PIDLIST_ABSOLUTE pidl = ILCreateFromPathW(it.target.c_str())) {
       SHOpenFolderAndSelectItems(pidl, 0, nullptr, 0);
       ILFree(pidl);
@@ -1140,7 +1143,14 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       LayoutsApplyTheme();
       VolumeApplyTheme();
       return 0;
+    case WM_APP_DREW:
+      SetTimer(hwnd, kTrimTimer, 5000, nullptr);
+      return 0;
     case WM_TIMER:
+      if (wp == kTrimTimer) {
+        KillTimer(hwnd, kTrimTimer);
+        SetProcessWorkingSetSizeEx(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1, 0);
+      }
       if (wp == kSearchTimer) SendFileSearch();
       if (wp == kReleaseTimer) {
         KillTimer(hwnd, kReleaseTimer);
@@ -1262,6 +1272,13 @@ void LauncherStartOpened() {
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int) {
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   if (int code = 0; SetupCommand(cmd, &code)) return code;
+  if (wcsstr(cmd, L"--files")) return FilesMain(cmd);
+  if (const wchar_t* m = wcsstr(cmd, L"--media ")) {
+    m += 8;
+    const int c = !wcsncmp(m, L"next", 4) ? APPCOMMAND_MEDIA_NEXTTRACK : !wcsncmp(m, L"previous", 8) ? APPCOMMAND_MEDIA_PREVIOUSTRACK
+                : !wcsncmp(m, L"stop", 4) ? APPCOMMAND_MEDIA_STOP : APPCOMMAND_MEDIA_PLAY_PAUSE;
+    return MediaCommand(c) ? 0 : 1;
+  }
   if (const wchar_t* after = wcsstr(cmd, L"--after ")) {
     if (HANDLE old = OpenProcess(SYNCHRONIZE, FALSE, wcstoul(after + 8, nullptr, 10))) {
       WaitForSingleObject(old, 15000);
@@ -1296,6 +1313,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int) {
   g.hwnd = g_hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP, kClass, L"Umbra Launcher",
                                     WS_POPUP, 0, 0, (int)kWidth, 400, nullptr, nullptr, inst, nullptr);
   if (!g.hwnd) return 1;
+  g_launcherHwnd = g.hwnd;
   StartupMark(L"launcher window");
   g.ApplyTheme();
   SetUnhandledExceptionFilter(OnCrash);

@@ -14,7 +14,7 @@ constexpr wchar_t kRunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Ru
 constexpr float kW = 620, kTitleH = 44, kCapW = 46, kCapH = 32, kPad = 24, kRowH = 64, kHeadH = 44, kFootH = 48;
 constexpr float kToggleW = 40, kToggleH = 20, kSegW = 92, kSegH = 30, kButtonW = 92, kButtonH = 30;
 
-enum Id { kNone = 0, kClose, kMinimize, kBar, kFloating, kDocked, kAutoHide, kClock, kQuick, kStartup, kOpenFile, kQuit, kAutoUpdate, kUpdate, kLayouts, kLayoutFill, kSystemPopups, kWithoutExplorer, kLayoutHover };
+enum Id { kNone = 0, kClose, kMinimize, kBar, kFloating, kDocked, kAutoHide, kClock, kQuick, kStartup, kOpenFile, kQuit, kAutoUpdate, kUpdate, kLayouts, kLayoutFill, kSystemPopups, kWithoutExplorer, kLayoutHover, kFilesApp, kAllDisplays };
 
 struct Control {
   int id;
@@ -84,6 +84,7 @@ bool IsOn(int id) {
     case kFloating: return w->s.floating;
     case kDocked: return !w->s.floating;
     case kAutoHide: return AutoHideOn();
+    case kAllDisplays: return w->s.allDisplays;
     case kClock: return w->s.clock;
     case kQuick: return w->s.quickSettings;
     case kStartup: return w->startup;
@@ -92,6 +93,7 @@ bool IsOn(int id) {
     case kLayoutFill: return w->s.layoutFill;
     case kLayoutHover: return w->s.layoutHover;
     case kSystemPopups: return w->s.systemPopups;
+    case kFilesApp: return w->s.filesApp;
     case kWithoutExplorer: return w->s.withoutExplorer;
   }
   return false;
@@ -229,10 +231,11 @@ struct Painter {
     Title();
     const bool bar = w->s.bar;
 
-    Section(L"Bar", 3);
+    Section(L"Bar", 4);
     Toggle(kBar, Row(L"Show the bar", L"Umbra's bar in place of Windows' taskbar", true), true);
     Segments(Row(L"Style", L"Floating above the screen's edge, or docked against it", bar, 230), bar);
     Toggle(kAutoHide, Row(L"Auto-hide", L"Slides away until the pointer reaches the bottom edge", bar), bar);
+    Toggle(kAllDisplays, Row(L"On every display", L"A bar on each of your other displays too, while auto-hide is off", bar), bar);
     EndCard();
 
     Section(L"Modules", 2);
@@ -240,11 +243,12 @@ struct Painter {
     Toggle(kQuick, Row(L"Quick settings", L"Volume, Wi-Fi, Bluetooth and brightness in one panel", bar), bar);
     EndCard();
 
-    Section(L"Windows", 4);
+    Section(L"Windows", 5);
     Toggle(kLayouts, Row(L"Window layouts", L"Drag a window to the top for split screen, thirds or quarters; Win+arrows, Win+Z", true), true);
     Toggle(kLayoutHover, Row(L"Layouts from the maximize button", L"Rest the pointer on a window's maximize button to pick a layout", w->s.layouts), w->s.layouts);
     Toggle(kLayoutFill, Row(L"Fill the rest of the layout", L"After placing a window, offer your other windows for the empty spaces", w->s.layouts), w->s.layouts);
     Toggle(kSystemPopups, Row(L"Volume, quick settings and Win+X", L"Umbra's own volume pop-up, Win+A and Win+X menu in place of Windows'", true), true);
+    Toggle(kFilesApp, Row(L"Umbra Files", L"Folders open in Umbra's file manager: Win+E, the Umbra menu and search", true), true);
     EndCard();
 
     Section(L"Startup and look", 2);
@@ -361,6 +365,10 @@ void Activate(int id) {
       s.autoHide = AutoHideOn() ? L"off" : L"on";
       SaveShellSettings(s);
       break;
+    case kAllDisplays:
+      s.allDisplays = !s.allDisplays;
+      SaveShellSettings(s);
+      break;
     case kClock:
       s.clock = !s.clock;
       SaveShellSettings(s);
@@ -394,6 +402,11 @@ void Activate(int id) {
       break;
     case kWithoutExplorer:
       s.withoutExplorer = !s.withoutExplorer;
+      SaveShellSettings(s);
+      SystemSync(s);
+      break;
+    case kFilesApp:
+      s.filesApp = !s.filesApp;
       SaveShellSettings(s);
       SystemSync(s);
       break;

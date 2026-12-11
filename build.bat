@@ -12,10 +12,10 @@ if not exist "%ROOT%obj" mkdir "%ROOT%obj"
 pushd "%ROOT%src\index"
 rc /nologo /fo "%ROOT%obj\index.res" index.rc || ( popd & exit /b 1 )
 popd
-cl /nologo /O2 /MT /W4 /EHsc /std:c++20 /utf-8 /DUNICODE /D_UNICODE /Fo"%ROOT%obj\\" "%ROOT%src\index\main.cpp" "%ROOT%obj\index.res" /Fe"%ROOT%bin\umbra-index.exe" /link advapi32.lib || exit /b 1
+cl /nologo /O2 /MT /W4 /WX /EHsc /std:c++20 /utf-8 /DUNICODE /D_UNICODE /Fo"%ROOT%obj\\" "%ROOT%src\index\main.cpp" "%ROOT%obj\index.res" /Fe"%ROOT%bin\umbra-index.exe" /link advapi32.lib || exit /b 1
 if not exist "%ROOT%obj\shell" mkdir "%ROOT%obj\shell"
 pushd "%ROOT%src\shell"
 rc /nologo /fo "%ROOT%obj\shell\shell.res" shell.rc || ( popd & exit /b 1 )
 popd
-cl /nologo /O2 /MT /W4 /EHsc /std:c++20 /utf-8 /DUNICODE /D_UNICODE /Fo"%ROOT%obj\shell\\" "%ROOT%src\shell\main.cpp" "%ROOT%src\shell\common.cpp" "%ROOT%src\shell\bar.cpp" "%ROOT%src\shell\settings.cpp" "%ROOT%src\shell\modules.cpp" "%ROOT%src\shell\radios.cpp" "%ROOT%src\shell\tray.cpp" "%ROOT%src\shell\switcher.cpp" "%ROOT%src\shell\install.cpp" "%ROOT%src\shell\update.cpp" "%ROOT%src\shell\layouts.cpp" "%ROOT%src\shell\osd.cpp" "%ROOT%src\shell\system.cpp" "%ROOT%obj\shell\shell.res" /Fe"%ROOT%bin\umbra-shell.exe" /link /SUBSYSTEM:WINDOWS /MANIFEST:EMBED || exit /b 1
+cl /nologo /O2 /MT /W4 /WX /EHsc /std:c++20 /utf-8 /DUNICODE /D_UNICODE /Fo"%ROOT%obj\shell\\" "%ROOT%src\shell\main.cpp" "%ROOT%src\shell\common.cpp" "%ROOT%src\shell\bar.cpp" "%ROOT%src\shell\settings.cpp" "%ROOT%src\shell\modules.cpp" "%ROOT%src\shell\radios.cpp" "%ROOT%src\shell\tray.cpp" "%ROOT%src\shell\switcher.cpp" "%ROOT%src\shell\install.cpp" "%ROOT%src\shell\update.cpp" "%ROOT%src\shell\layouts.cpp" "%ROOT%src\shell\osd.cpp" "%ROOT%src\shell\system.cpp" "%ROOT%src\shell\files.cpp" "%ROOT%obj\shell\shell.res" /Fe"%ROOT%bin\umbra-shell.exe" /link /SUBSYSTEM:WINDOWS /MANIFEST:EMBED || exit /b 1
 echo Built bin\umbra-index.exe and bin\umbra-shell.exe

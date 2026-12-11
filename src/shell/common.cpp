@@ -1,4 +1,5 @@
 #include "shell.h"
+#include <psapi.h>
 
 std::string Utf8(const std::wstring& s) {
   if (s.empty()) return {};
@@ -64,6 +65,7 @@ ShellSettings LoadShellSettings() {
   std::wstring json = ReadUtf8File(ShellDataDir() + L"\\settings.json");
   s.bar = Switch(JsonString(json, L"bar")) != 0;
   s.floating = Lower(JsonString(json, L"barStyle")) != L"docked";
+  s.allDisplays = Switch(JsonString(json, L"barAllDisplays")) == 1;
   int ah = Switch(JsonString(json, L"autoHide"));
   s.autoHide = ah < 0 ? L"" : ah ? L"on" : L"off";
   s.clock = Switch(JsonString(json, L"clock")) == 1;
@@ -74,6 +76,7 @@ ShellSettings LoadShellSettings() {
   s.systemPopups = Switch(JsonString(json, L"systemPopups")) == 1;
   s.layoutHover = Switch(JsonString(json, L"layoutHover")) == 1;
   s.withoutExplorer = Switch(JsonString(json, L"withoutExplorer")) == 1;
+  s.filesApp = Switch(JsonString(json, L"filesApp")) == 1;
   return s;
 }
 
@@ -81,10 +84,11 @@ void SaveShellSettings(const ShellSettings& s) {
   auto onOff = [](bool v) { return v ? L"\"on\"" : L"\"off\""; };
   std::wstring j = L"{\n  \"bar\": " + std::wstring(onOff(s.bar)) + L",\n  \"barStyle\": \"" + (s.floating ? L"floating" : L"docked") + L"\"";
   if (!s.autoHide.empty()) j += L",\n  \"autoHide\": \"" + s.autoHide + L"\"";
+  j += L",\n  \"barAllDisplays\": " + std::wstring(onOff(s.allDisplays));
   j += L",\n  \"clock\": " + std::wstring(onOff(s.clock)) + L",\n  \"quickSettings\": " + onOff(s.quickSettings) +
        L",\n  \"autoUpdate\": " + onOff(s.autoUpdate) + L",\n  \"windowLayouts\": " + onOff(s.layouts) +
        L",\n  \"layoutFill\": " + onOff(s.layoutFill) + L",\n  \"systemPopups\": " + onOff(s.systemPopups) +
-         L",\n  \"withoutExplorer\": " + onOff(s.withoutExplorer) + L",\n  \"layoutHover\": " + onOff(s.layoutHover) + L"\n}\n";
+         L",\n  \"withoutExplorer\": " + onOff(s.withoutExplorer) + L",\n  \"layoutHover\": " + onOff(s.layoutHover) + L",\n  \"filesApp\": " + onOff(s.filesApp) + L"\n}\n";
   WriteUtf8File(ShellDataDir() + L"\\settings.json", j);
 }
 
@@ -163,7 +167,9 @@ void StartupMark(const wchar_t* what, bool flush) {
     GetWindowThreadProcessId(tray, &pid);
     explorer = ProcessStartMs(pid);
   }
-  swprintf_s(line, L"%6llu ms  %s", FileTimeMs(now) - self, what);
+  PROCESS_MEMORY_COUNTERS_EX pm{sizeof pm};
+  GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS*)&pm, sizeof pm);
+  swprintf_s(line, L"%6llu ms  %5.1f MB  %s", FileTimeMs(now) - self, pm.PrivateUsage / 1048576.0, what);
   g_startup += line;
   static ULONGLONG shown = 0;
   if (explorer && explorer != shown) {
@@ -203,13 +209,19 @@ void ApplyBackdrop(HWND hwnd, bool rounded) {
   DwmExtendFrameIntoClientArea(hwnd, &m);
 }
 
+static const bool g_gpu = GetEnvironmentVariableW(L"UMBRA_SHELL_GPU", nullptr, 0) > 0;
+static const bool g_paintLog = GetEnvironmentVariableW(L"UMBRA_SHELL_PERF", nullptr, 0) > 0;
+static LARGE_INTEGER g_paintStart;
+
 bool Gfx::Ensure() {
   if (!wic && FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)))) return false;
   if (!dwrite && FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), (IUnknown**)dwrite.GetAddressOf()))) return false;
   if (device) return true;
   UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, nullptr, 0, D3D11_SDK_VERSION, &d3d, nullptr, nullptr)) &&
-      FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags, nullptr, 0, D3D11_SDK_VERSION, &d3d, nullptr, nullptr)))
+  const D3D_DRIVER_TYPE first = g_gpu ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP;
+  const D3D_DRIVER_TYPE second = g_gpu ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE;
+  if (FAILED(D3D11CreateDevice(nullptr, first, nullptr, flags, nullptr, 0, D3D11_SDK_VERSION, &d3d, nullptr, nullptr)) &&
+      FAILED(D3D11CreateDevice(nullptr, second, nullptr, flags, nullptr, 0, D3D11_SDK_VERSION, &d3d, nullptr, nullptr)))
     return false;
   d3d.As(&dxgi);
   D2D1_FACTORY_OPTIONS fo{};
@@ -297,14 +309,37 @@ ID2D1DeviceContext* Surface::Begin(Gfx& gfx, float scale) {
   }
   dc->SetTarget(target.Get());
   dc->SetDpi(96 * scale, 96 * scale);
+  if (g_paintLog) QueryPerformanceCounter(&g_paintStart);
   dc->BeginDraw();
   return dc.Get();
+}
+
+HWND g_launcherHwnd = nullptr;
+void Drew() {
+  HWND h = g_launcherHwnd;
+  if (!h) return;
+  if (GetWindowThreadProcessId(h, nullptr) == GetCurrentThreadId()) SetTimer(h, kTrimTimer, 5000, nullptr);
+  else PostMessageW(h, WM_APP_DREW, 0, 0);
 }
 
 bool Surface::End() {
   HRESULT hr = dc->EndDraw();
   if (hr == D2DERR_RECREATE_TARGET) return false;
-  swap->Present(1, 0);
+  swap->Present(0, 0);
+  Drew();
+  if (g_paintLog) {
+    LARGE_INTEGER t, f;
+    QueryPerformanceCounter(&t);
+    QueryPerformanceFrequency(&f);
+    wchar_t cls[64] = {};
+    GetClassNameW(hwnd, cls, 64);
+    std::wstring path = KnownFolder(FOLDERID_LocalAppData) + L"\\Umbra Shell\\perf.log";
+    FILE* file = nullptr;
+    if (!_wfopen_s(&file, path.c_str(), L"a") && file) {
+      fwprintf(file, L"paint %s %dx%d %.2f ms\n", cls, w, h, 1000.0 * (t.QuadPart - g_paintStart.QuadPart) / f.QuadPart);
+      fclose(file);
+    }
+  }
   return true;
 }
 

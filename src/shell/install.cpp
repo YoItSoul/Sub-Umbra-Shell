@@ -12,11 +12,23 @@
 namespace {
 
 constexpr wchar_t kTitle[] = L"Sub Umbra Shell";
-constexpr wchar_t kAppsKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\SubUmbraShell";
 constexpr wchar_t kRunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-constexpr wchar_t kTask[] = L"Umbra Shell";
-constexpr wchar_t kService[] = L"UmbraIndex";
 constexpr int kIndexResource = 2;
+
+const std::wstring g_test = [] {
+  wchar_t v[MAX_PATH] = {};
+  return GetEnvironmentVariableW(L"UMBRA_SETUP_TEST", v, MAX_PATH) ? std::wstring(v) : std::wstring();
+}();
+const std::wstring g_appsKey = std::wstring(L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\SubUmbraShell") + (g_test.empty() ? L"" : L"Test");
+const std::wstring g_task = g_test.empty() ? L"Umbra Shell" : L"Umbra Shell Test";
+const std::wstring g_service = g_test.empty() ? L"UmbraIndex" : L"UmbraIndexTest";
+const wchar_t* kAppsKey = g_appsKey.c_str();
+const wchar_t* kTask = g_task.c_str();
+const wchar_t* kService = g_service.c_str();
+
+void TestLog(const std::wstring& line) {
+  WriteUtf8File(g_test + L"\\setup.log", ReadUtf8File(g_test + L"\\setup.log") + line + L"\n");
+}
 
 std::wstring SelfPath() {
   wchar_t p[2048];
@@ -32,16 +44,20 @@ std::wstring Folder(REFKNOWNFOLDERID id) {
   return s;
 }
 
-std::wstring InstallDir() { return Folder(FOLDERID_UserProgramFiles) + L"\\Umbra Shell"; }
+std::wstring InstallDir() { return (g_test.empty() ? Folder(FOLDERID_UserProgramFiles) : g_test + L"\\Programs") + L"\\Umbra Shell"; }
 std::wstring InstalledExe() { return InstallDir() + L"\\umbra-shell.exe"; }
-std::wstring IndexDir() { return Folder(FOLDERID_ProgramFiles) + L"\\Umbra Shell"; }
-std::wstring DataDir() { return Folder(FOLDERID_LocalAppData) + L"\\Umbra Shell"; }
+std::wstring IndexDir() { return (g_test.empty() ? Folder(FOLDERID_ProgramFiles) : g_test + L"\\Program Files") + L"\\Umbra Shell"; }
+std::wstring DataDir() { return (g_test.empty() ? Folder(FOLDERID_LocalAppData) : g_test + L"\\Data") + L"\\Umbra Shell"; }
 
 bool SamePath(const std::wstring& a, const std::wstring& b) {
   return CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) == CSTR_EQUAL;
 }
 
 bool Ask(const wchar_t* question, const wchar_t* detail, const wchar_t* go) {
+  if (!g_test.empty()) {
+    TestLog(std::wstring(L"asked: ") + question + L" -> " + go);
+    return true;
+  }
   TASKDIALOG_BUTTON button{IDOK, go};
   TASKDIALOGCONFIG c{sizeof c};
   c.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_SIZE_TO_CONTENT;
@@ -59,21 +75,62 @@ bool Ask(const wchar_t* question, const wchar_t* detail, const wchar_t* go) {
   return pressed == IDOK;
 }
 
-void Tell(const wchar_t* text, UINT icon = MB_ICONINFORMATION) { MessageBoxW(nullptr, text, kTitle, MB_OK | icon); }
+void Tell(const wchar_t* text, UINT icon = MB_ICONINFORMATION) {
+  if (!g_test.empty()) TestLog(std::wstring(L"told: ") + text);
+  else MessageBoxW(nullptr, text, kTitle, MB_OK | icon);
+}
+
+HWND FindRunning(const wchar_t* cls, DWORD* pid) {
+  struct Look {
+    const wchar_t* cls;
+    std::wstring dir;
+    HWND found = nullptr;
+    DWORD pid = 0;
+  } look{cls, g_test.empty() ? L"" : InstallDir() + L"\\"};
+  EnumWindows([](HWND h, LPARAM l) -> BOOL {
+    Look& k = *(Look*)l;
+    wchar_t c[64] = {};
+    if (!GetClassNameW(h, c, 64) || wcscmp(c, k.cls)) return TRUE;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(h, &pid);
+    if (!k.dir.empty()) {
+      wchar_t path[2048];
+      DWORD n = ARRAYSIZE(path);
+      HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+      const bool in = p && QueryFullProcessImageNameW(p, 0, path, &n) && !_wcsnicmp(path, k.dir.c_str(), k.dir.size());
+      if (p) CloseHandle(p);
+      if (!in) return TRUE;
+    }
+    k.found = h;
+    k.pid = pid;
+    return FALSE;
+  }, (LPARAM)&look);
+  *pid = look.pid;
+  return look.found;
+}
 
 void StopRunning() {
-  for (int i = 0; i < 3; i++) {
-    HWND w = FindWindowW(L"UmbraLauncher", nullptr);
-    if (!w) return;
-    DWORD pid = 0;
-    GetWindowThreadProcessId(w, &pid);
-    HANDLE p = OpenProcess(SYNCHRONIZE | PROCESS_TERMINATE, FALSE, pid);
-    PostMessageW(w, WM_CLOSE, 0, 0);
-    if (p) {
-      if (WaitForSingleObject(p, 8000) != WAIT_OBJECT_0) TerminateProcess(p, 1);
-      CloseHandle(p);
-    } else {
-      Sleep(500);
+  for (const wchar_t* cls : {L"UmbraLauncher", L"UmbraFiles"}) {
+    for (int i = 0; i < 3; i++) {
+      DWORD pid = 0;
+      if (!FindRunning(cls, &pid)) break;
+      HANDLE p = OpenProcess(SYNCHRONIZE | PROCESS_TERMINATE, FALSE, pid);
+      EnumWindows([](HWND h, LPARAM l) -> BOOL {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(h, &pid);
+        if (pid == (DWORD)l) {
+          wchar_t c[64] = {};
+          GetClassNameW(h, c, 64);
+          if (!wcscmp(c, L"UmbraLauncher") || !wcscmp(c, L"UmbraFiles")) PostMessageW(h, WM_CLOSE, 0, 0);
+        }
+        return TRUE;
+      }, (LPARAM)pid);
+      if (p) {
+        if (WaitForSingleObject(p, 8000) != WAIT_OBJECT_0) TerminateProcess(p, 1);
+        CloseHandle(p);
+      } else {
+        Sleep(500);
+      }
     }
   }
 }
@@ -191,6 +248,10 @@ void StopService(SC_HANDLE s) {
 }
 
 bool RunElevated(const std::wstring& exe, const std::wstring& args) {
+  if (!g_test.empty()) {
+    TestLog(L"administrator asked for: " + args + L" (declined in a test)");
+    return false;
+  }
   SHELLEXECUTEINFOW sei{sizeof sei};
   sei.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
   sei.lpVerb = L"runas";
@@ -300,19 +361,21 @@ int Install() {
   } else if (!TaskExists()) {
     SetString(kRunKey, kTask, L"\"" + exe + L"\"");
   }
-  ShellExecuteW(nullptr, nullptr, exe.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+  if (g_test.empty()) ShellExecuteW(nullptr, nullptr, exe.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+  else TestLog(L"would start: " + exe);
   return 0;
 }
 
 int Uninstall() {
   if (!Ask(L"Remove Sub Umbra Shell?", L"Windows' own taskbar and Start come back.", L"Remove")) return 0;
   StopRunning();
-  BarRestoreSavedTaskbar();
+  if (g_test.empty()) BarRestoreSavedTaskbar();
   if (ServiceExists() || !DeleteTask()) RunElevated(SelfPath(), L"--uninstall-admin");
   RegDeleteKeyValueW(HKEY_CURRENT_USER, kRunKey, kTask);
   RegDeleteTreeW(HKEY_CURRENT_USER, kAppsKey);
   RegDeleteKeyW(HKEY_CURRENT_USER, kAppsKey);
 
+  Tell(L"Sub Umbra Shell is removed.");
   std::wstring cmd = L"cmd.exe /c ping -n 3 127.0.0.1 >nul & rd /s /q \"" + InstallDir() + L"\" & rd /s /q \"" + DataDir() + L"\"";
   STARTUPINFOW si{sizeof si};
   PROCESS_INFORMATION pi{};
@@ -322,7 +385,6 @@ int Uninstall() {
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
   }
-  Tell(L"Sub Umbra Shell is removed.");
   return 0;
 }
 

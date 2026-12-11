@@ -51,6 +51,10 @@ using Microsoft::WRL::ComPtr;
 constexpr UINT WM_APP_WINUP = WM_APP + 1, WM_APP_FILES = WM_APP + 2, WM_APP_APPS = WM_APP + 3,
                WM_APP_THEME = WM_APP + 4, WM_APP_SHOW = WM_APP + 5;
 constexpr UINT WM_APP_LOCK = WM_APP + 41;
+constexpr UINT WM_APP_DREW = WM_APP + 72;
+constexpr UINT_PTR kTrimTimer = 9;
+void Drew();
+extern HWND g_launcherHwnd;
 constexpr UINT WM_APP_SETTINGS = WM_APP + 42;
 
 std::string Utf8(const std::wstring& s);
@@ -68,6 +72,7 @@ int Switch(const std::wstring& v);
 struct ShellSettings {
   bool bar = true;
   bool floating = true;
+  bool allDisplays = false;
   std::wstring autoHide;
   bool clock = false;
   bool quickSettings = false;
@@ -77,6 +82,7 @@ struct ShellSettings {
   bool layoutHover = false;
   bool systemPopups = false;
   bool withoutExplorer = false;
+  bool filesApp = false;
 };
 ShellSettings LoadShellSettings();
 void SaveShellSettings(const ShellSettings& s);
@@ -182,6 +188,7 @@ struct RadiosInfo {
 };
 RadiosInfo RadiosQuery();
 void RadioSet(bool wifi, bool on);
+bool MediaCommand(int appCommand);
 
 HWND ExplorerTray();
 bool TrayStart(HWND bar);
@@ -245,6 +252,10 @@ void ExplorerStart();
 bool ExplorerRunning();
 void ModulesQuickPanel();
 void BarWinXMenu();
+
+int FilesMain(const wchar_t* cmd);
+void FilesOpen(const std::wstring& path);
+extern std::atomic<bool> g_filesApp;
 
 void SettingsOpen();
 void SettingsApplyTheme();

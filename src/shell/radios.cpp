@@ -2,6 +2,7 @@
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Devices.Radios.h>
+#include <winrt/Windows.Media.Control.h>
 #pragma comment(lib, "windowsapp.lib")
 
 using namespace winrt::Windows::Devices::Radios;
@@ -40,6 +41,25 @@ RadiosInfo RadiosQuery() {
   } catch (...) {
   }
   return r;
+}
+
+bool MediaCommand(int appCommand) {
+  Apartment a;
+  try {
+    using namespace winrt::Windows::Media::Control;
+    auto session = GlobalSystemMediaTransportControlsSessionManager::RequestAsync().get().GetCurrentSession();
+    if (!session) return false;
+    switch (appCommand) {
+      case APPCOMMAND_MEDIA_PLAY_PAUSE: return session.TryTogglePlayPauseAsync().get();
+      case APPCOMMAND_MEDIA_PLAY: return session.TryPlayAsync().get();
+      case APPCOMMAND_MEDIA_PAUSE: return session.TryPauseAsync().get();
+      case APPCOMMAND_MEDIA_NEXTTRACK: return session.TrySkipNextAsync().get();
+      case APPCOMMAND_MEDIA_PREVIOUSTRACK: return session.TrySkipPreviousAsync().get();
+      case APPCOMMAND_MEDIA_STOP: return session.TryStopAsync().get();
+    }
+  } catch (...) {
+  }
+  return false;
 }
 
 void RadioSet(bool wifi, bool on) {

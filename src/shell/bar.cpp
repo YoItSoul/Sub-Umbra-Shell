@@ -10,6 +10,7 @@ namespace {
 
 constexpr wchar_t kBarClass[] = L"UmbraBar";
 constexpr wchar_t kPeekClass[] = L"UmbraBarWindows";
+constexpr wchar_t kExtraClass[] = L"UmbraBarDisplay";
 constexpr UINT WM_BAR_APPBAR = WM_APP + 20, WM_BAR_REFRESH = WM_APP + 21, WM_BAR_SETTINGS = WM_APP + 22;
 constexpr UINT WM_BAR_EXPLORER = WM_APP + 23;
 constexpr UINT_PTR kTrayHideTimer = 1, kAutoHideTimer = 3, kSlideTimer = 4, kTrayWaitTimer = 5;
@@ -47,6 +48,7 @@ struct Bar {
   HINSTANCE inst = nullptr;
   HWND hwnd = nullptr;
   bool enabled = true, floating = true;
+  bool allDisplays = false;
   std::wstring autoHideSetting;
   bool autoHide = false, revealed = true, fullscreen = false;
   HWND edge = nullptr;
@@ -54,6 +56,7 @@ struct Bar {
   int slideFrom = 0, slideTo = 0;
   DWORD slideStart = 0;
   float scale = 1;
+  float mainScale = 1;
   Gfx gfx;
   Surface surface;
   ComPtr<ID2D1SolidColorBrush> brush;
@@ -83,6 +86,31 @@ struct Bar {
   bool trayHidden = false, trayRevealed = false;
   UINT trayPrevState = ABS_ALWAYSONTOP;
 } b;
+
+struct Extra {
+  HWND hwnd = nullptr;
+  HMONITOR mon = nullptr;
+  RECT rect{}, reserved{};
+  float scale = 1;
+  int styled = -1;
+  bool fullscreen = false;
+  Surface surface;
+};
+std::vector<std::unique_ptr<Extra>> g_extras;
+int g_on = -1;
+bool g_secondaryHidden = false;
+
+Surface& OnSurface() { return g_on < 0 ? b.surface : g_extras[g_on]->surface; }
+HWND OnHwnd() { return g_on < 0 ? b.hwnd : g_extras[g_on]->hwnd; }
+void On(int i) {
+  g_on = i >= 0 && i < (int)g_extras.size() ? i : -1;
+  b.scale = g_on < 0 ? b.mainScale : g_extras[g_on]->scale;
+}
+int BarIndex(HWND h) {
+  for (size_t i = 0; i < g_extras.size(); ++i)
+    if (g_extras[i]->hwnd == h) return (int)i;
+  return -1;
+}
 
 struct Peek {
   HWND hwnd = nullptr;
@@ -136,15 +164,27 @@ void LoadSettings() {
   b.enabled = s.bar;
   b.floating = s.floating;
   b.autoHideSetting = s.autoHide;
+  b.allDisplays = s.allDisplays;
 }
 
 void WatchSettings(HWND bar) {
   HANDLE ch = FindFirstChangeNotificationW(ShellDataDir().c_str(), FALSE, FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_FILE_NAME);
   if (ch == INVALID_HANDLE_VALUE) return;
+  const std::wstring file = ShellDataDir() + L"\\settings.json";
+  auto stamp = [&] {
+    WIN32_FILE_ATTRIBUTE_DATA d{};
+    GetFileAttributesExW(file.c_str(), GetFileExInfoStandard, &d);
+    return ((ULONGLONG)d.ftLastWriteTime.dwHighDateTime << 32 | d.ftLastWriteTime.dwLowDateTime) ^ d.nFileSizeLow;
+  };
+  ULONGLONG seen = stamp();
   while (WaitForSingleObject(ch, INFINITE) == WAIT_OBJECT_0) {
     Sleep(150);
     if (!IsWindow(bar)) break;
-    PostMessageW(bar, WM_BAR_SETTINGS, 0, 0);
+    const ULONGLONG now = stamp();
+    if (now != seen) {
+      seen = now;
+      PostMessageW(bar, WM_BAR_SETTINGS, 0, 0);
+    }
     if (!FindNextChangeNotification(ch)) break;
   }
   FindCloseChangeNotification(ch);
@@ -556,8 +596,23 @@ void Launch(const Group& g) {
   if (!g.launch.empty()) ShellExecuteW(nullptr, nullptr, g.launch.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 }
 
+bool IsSecondaryTaskbar(HWND h) {
+  wchar_t cls[32] = {};
+  return GetClassNameW(h, cls, 32) && !wcscmp(cls, L"Shell_SecondaryTrayWnd");
+}
+
+void HideSecondaryTaskbars(bool hide) {
+  if (hide == g_secondaryHidden) return;
+  g_secondaryHidden = hide;
+  EnumWindows([](HWND h, LPARAM hide) -> BOOL {
+    if (IsSecondaryTaskbar(h)) ShowWindowAsync(h, hide ? SW_HIDE : SW_SHOWNA);
+    return TRUE;
+  }, hide);
+}
+
 void CALLBACK OnTrayShown(HWINEVENTHOOK, DWORD, HWND h, LONG obj, LONG, DWORD, DWORD) {
   if (h == b.tray && obj == OBJID_WINDOW && b.trayHidden && !b.trayRevealed) ShowWindow(b.tray, SW_HIDE);
+  if (obj == OBJID_WINDOW && g_secondaryHidden && h != b.tray && IsSecondaryTaskbar(h)) ShowWindow(h, SW_HIDE);
   if (h == b.tray) TrayKeepFirst();
 }
 
@@ -580,6 +635,7 @@ void HideTaskbar() {
   b.tray = ExplorerTray();
   if (!b.tray) return;
   g_noExplorer = false;
+  g_secondaryHidden = false;
   GetWindowThreadProcessId(b.tray, &b.trayPid);
   WatchExplorer();
   APPBARDATA abd{sizeof abd};
@@ -636,8 +692,11 @@ void PlaceEdge();
 void PlaceTrayWindow();
 bool Floating() { return b.floating && !b.autoHide; }
 
+void PlaceExtras();
+
 void Place() {
-  b.scale = GetDpiForWindow(b.hwnd) / 96.f;
+  b.mainScale = GetDpiForWindow(b.hwnd) / 96.f;
+  On(-1);
   HMONITOR mon = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
   MONITORINFO mi{sizeof mi};
   GetMonitorInfoW(mon, &mi);
@@ -661,8 +720,90 @@ void Place() {
     SetWindowPos(b.hwnd, HWND_TOPMOST, r.left, r.top, r.right - r.left, H, SWP_NOACTIVATE | (b.trayRevealed ? SWP_NOZORDER : SWP_SHOWWINDOW));
   }
   PlaceEdge();
+  PlaceExtras();
   Paint();
   PlaceTrayWindow();
+}
+
+bool DisplaysTest() {
+  static const bool on = [] { wchar_t v[4] = {}; return GetEnvironmentVariableW(L"UMBRA_BAR_DISPLAYS_TEST", v, 4) && v[0] == L'1'; }();
+  return on;
+}
+
+void PlaceExtra(Extra& e) {
+  MONITORINFO mi{sizeof mi};
+  if (!GetMonitorInfoW(e.mon, &mi)) return;
+  e.scale = GetDpiForWindow(e.hwnd) / 96.f;
+  const bool floating = Floating();
+  if (e.styled != (int)floating) {
+    ApplyBackdrop(e.hwnd, floating);
+    e.styled = floating;
+  }
+  const int H = (int)std::lround(kBarH * e.scale), m = floating ? (int)std::lround(kMargin * e.scale) : 0;
+  const int reserve = H + m + (floating ? (int)std::lround(kGapAbove * e.scale) : 0);
+  RECT want = mi.rcMonitor;
+  want.top = want.bottom - reserve;
+  const bool test = DisplaysTest() && e.mon == MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+  if (test) {
+    mi.rcMonitor.bottom -= reserve + m;
+    e.reserved = want;
+  }
+  if (!EqualRect(&want, &e.reserved)) {
+    e.reserved = want;
+    APPBARDATA abd{sizeof abd};
+    abd.hWnd = e.hwnd;
+    abd.uEdge = ABE_BOTTOM;
+    abd.rc = want;
+    SHAppBarMessage(ABM_QUERYPOS, &abd);
+    abd.rc.top = abd.rc.bottom - reserve;
+    SHAppBarMessage(ABM_SETPOS, &abd);
+  }
+  e.rect = {mi.rcMonitor.left + m, mi.rcMonitor.bottom - m - H, mi.rcMonitor.right - m, mi.rcMonitor.bottom - m};
+  SetWindowPos(e.hwnd, e.fullscreen ? HWND_BOTTOM : HWND_TOPMOST, e.rect.left, e.rect.top, e.rect.right - e.rect.left, H,
+               SWP_NOACTIVATE | SWP_SHOWWINDOW);
+}
+
+void DropExtra(size_t i) {
+  Extra& e = *g_extras[i];
+  APPBARDATA abd{sizeof abd};
+  abd.hWnd = e.hwnd;
+  SHAppBarMessage(ABM_REMOVE, &abd);
+  e.surface.Reset();
+  DestroyWindow(e.hwnd);
+  g_extras.erase(g_extras.begin() + i);
+}
+
+void PlaceExtras() {
+  On(-1);
+  std::vector<HMONITOR> mons;
+  if (b.allDisplays && !b.autoHide && b.hwnd)
+    EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR m, HDC, LPRECT, LPARAM l) -> BOOL {
+      if (m != MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY) || DisplaysTest()) ((std::vector<HMONITOR>*)l)->push_back(m);
+      return TRUE;
+    }, (LPARAM)&mons);
+  for (size_t i = g_extras.size(); i-- > 0;)
+    if (std::find(mons.begin(), mons.end(), g_extras[i]->mon) == mons.end()) DropExtra(i);
+  for (HMONITOR m : mons) {
+    auto it = std::find_if(g_extras.begin(), g_extras.end(), [&](const std::unique_ptr<Extra>& e) { return e->mon == m; });
+    if (it == g_extras.end()) {
+      MONITORINFO mi{sizeof mi};
+      if (!GetMonitorInfoW(m, &mi)) continue;
+      auto e = std::make_unique<Extra>();
+      e->mon = m;
+      e->hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP, kExtraClass, L"Umbra Bar",
+                                WS_POPUP, mi.rcMonitor.left, mi.rcMonitor.bottom - 60, 200, 52, nullptr, nullptr, b.inst, nullptr);
+      if (!e->hwnd) continue;
+      e->surface.hwnd = e->hwnd;
+      APPBARDATA abd{sizeof abd};
+      abd.hWnd = e->hwnd;
+      abd.uCallbackMessage = WM_BAR_APPBAR;
+      SHAppBarMessage(ABM_NEW, &abd);
+      g_extras.push_back(std::move(e));
+      it = g_extras.end() - 1;
+    }
+    PlaceExtra(**it);
+  }
+  HideSecondaryTaskbars(!g_extras.empty());
 }
 
 void PlaceEdge() {
@@ -754,6 +895,14 @@ void RegisterAppBar() {
   SHAppBarMessage(ABM_REMOVE, &abd);
   abd.uCallbackMessage = WM_BAR_APPBAR;
   SHAppBarMessage(ABM_NEW, &abd);
+  for (const auto& e : g_extras) {
+    APPBARDATA x{sizeof x};
+    x.hWnd = e->hwnd;
+    SHAppBarMessage(ABM_REMOVE, &x);
+    x.uCallbackMessage = WM_BAR_APPBAR;
+    SHAppBarMessage(ABM_NEW, &x);
+    e->reserved = {};
+  }
 }
 
 void Place();
@@ -853,6 +1002,7 @@ void LoadGroupIcon(Group& g, ID2D1DeviceContext* dc) {
 
 void DeviceLost() {
   b.surface.Reset();
+  for (const auto& e : g_extras) e->surface.Reset();
   pk.surface.Reset();
   b.brush.Reset();
   pk.brush.Reset();
@@ -883,11 +1033,12 @@ struct Layout {
 };
 Layout LayoutBar() {
   Layout l;
-  l.W = b.surface.w ? b.surface.w / b.scale : 0;
-  l.H = b.surface.h ? b.surface.h / b.scale : kBarH;
+  const Surface& sf = OnSurface();
+  l.W = sf.w ? sf.w / b.scale : 0;
+  l.H = sf.h ? sf.h / b.scale : kBarH;
   if (!l.W) {
     RECT rc;
-    GetClientRect(b.hwnd, &rc);
+    GetClientRect(OnHwnd(), &rc);
     l.W = rc.right / b.scale;
   }
   l.tray = l.W - 8 - kBtn;
@@ -933,9 +1084,9 @@ bool ScrollToFront() {
   return false;
 }
 
-void Paint() {
-  if (!b.hwnd || !IsWindowVisible(b.hwnd)) return;
-  ID2D1DeviceContext* dc = b.surface.Begin(b.gfx, b.scale);
+void PaintOne() {
+  if (!OnHwnd() || !IsWindowVisible(OnHwnd())) return;
+  ID2D1DeviceContext* dc = OnSurface().Begin(b.gfx, b.scale);
   if (!dc) return;
   if (!b.brush) dc->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 1), &b.brush);
   ID2D1SolidColorBrush* br = b.brush.Get();
@@ -1012,7 +1163,26 @@ void Paint() {
   dc->DrawTextW(L"\uE70E", 1, b.fGlyph.Get(), D2D1::RectF(l.tray, 0, l.tray + kBtn, H), br);
   for (const ModulePlace& mp : l.modules)
     ModulePaint(mp.id, dc, br, D2D1::RectF(mp.x, 6, mp.x + mp.w, H - 6), b.hover == kHitModules - mp.id);
-  if (!b.surface.End()) DeviceLost();
+  if (!OnSurface().End()) DeviceLost();
+}
+
+void Paint() {
+  if (g_extras.empty()) {
+    PaintOne();
+    return;
+  }
+  const int was = g_on, hover = b.hover;
+  const bool dragging = b.dragging;
+  for (int i = -1; i < (int)g_extras.size(); ++i) {
+    On(i);
+    b.hover = i == was ? hover : kHitNone;
+    b.dragging = i == was && dragging;
+    PaintOne();
+  }
+  b.hover = hover;
+  b.dragging = dragging;
+  On(was);
+  LayoutBar();
 }
 
 void PlaceTrayWindow() {
@@ -1047,13 +1217,13 @@ float HitLeft(int hit, const Layout& l) {
 POINT AboveButton(int hit) {
   const Layout l = LayoutBar();
   RECT bar;
-  GetWindowRect(b.hwnd, &bar);
+  GetWindowRect(OnHwnd(), &bar);
   return POINT{bar.left + (LONG)std::lround((HitLeft(hit, l) + kBtn / 2) * b.scale), bar.top - (LONG)std::lround(8 * b.scale)};
 }
 
 void PlaceAbove(HWND popup, POINT at, int w, int h, bool show) {
   MONITORINFO mi{sizeof mi};
-  GetMonitorInfoW(MonitorFromWindow(b.hwnd, MONITOR_DEFAULTTOPRIMARY), &mi);
+  GetMonitorInfoW(MonitorFromWindow(OnHwnd(), MONITOR_DEFAULTTOPRIMARY), &mi);
   int x = std::clamp((int)at.x - w / 2, (int)mi.rcWork.left + 8, (int)mi.rcWork.right - 8 - w);
   SetWindowPos(popup, HWND_TOPMOST, x, at.y - h, w, h, SWP_NOACTIVATE | (show ? SWP_SHOWWINDOW : 0));
 }
@@ -1086,6 +1256,7 @@ std::wstring TipText(int hit) {
 
 void TipHide() {
   KillTimer(b.hwnd, kTipTimer);
+  for (const auto& e : g_extras) KillTimer(e->hwnd, kTipTimer);
   tp.hit = kHitNone;
   if (tp.hwnd && IsWindowVisible(tp.hwnd)) {
     ShowWindow(tp.hwnd, SW_HIDE);
@@ -1253,7 +1424,7 @@ void SystemAction(int id) {
   };
   switch (id) {
     case 1: open(L"ms-settings:"); break;
-    case 2: open(L"explorer.exe"); break;
+    case 2: FilesOpen(L""); break;
     case 3: open(L"taskmgr.exe"); break;
     case 4: SettingsOpen(); break;
     case 5: SetAutoHide(!b.autoHide); break;
@@ -1420,9 +1591,9 @@ void PeekShow(int gi) {
   pk.icon = g.icon;
   const float s = b.scale;
   RECT bar;
-  GetWindowRect(b.hwnd, &bar);
+  GetWindowRect(OnHwnd(), &bar);
   MONITORINFO mi{sizeof mi};
-  GetMonitorInfoW(MonitorFromWindow(b.hwnd, MONITOR_DEFAULTTOPRIMARY), &mi);
+  GetMonitorInfoW(MonitorFromWindow(OnHwnd(), MONITOR_DEFAULTTOPRIMARY), &mi);
   const size_t n = pk.wins.size();
   float maxW = (mi.rcWork.right - mi.rcWork.left) / s - 32;
   pk.itemW = std::min(kItemW, (maxW - 2 * kPeekPad) / n);
@@ -1609,6 +1780,11 @@ void CALLBACK OnWinEvent(HWINEVENTHOOK, DWORD event, HWND h, LONG obj, LONG chil
 }
 
 LRESULT CALLBACK BarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+  if ((msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST) || msg == WM_MOUSELEAVE || msg == WM_CAPTURECHANGED || (msg == WM_TIMER && wp == kTipTimer)) {
+    const int i = BarIndex(hwnd);
+    if (i != g_on) b.hover = kHitNone;
+    On(i);
+  }
   if (msg == b.shellHookMsg && b.shellHookMsg) {
     HWND h = (HWND)lp;
     switch (wp & 0x7fff) {
@@ -1625,6 +1801,16 @@ LRESULT CALLBACK BarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       case HSHELL_WINDOWACTIVATED:
         if (b.flashing.erase(h)) QueueRefresh();
         break;
+      case HSHELL_APPCOMMAND: {
+        const int cmd = GET_APPCOMMAND_LPARAM(lp);
+        const bool media = cmd == APPCOMMAND_MEDIA_PLAY_PAUSE || cmd == APPCOMMAND_MEDIA_PLAY || cmd == APPCOMMAND_MEDIA_PAUSE ||
+                           cmd == APPCOMMAND_MEDIA_NEXTTRACK || cmd == APPCOMMAND_MEDIA_PREVIOUSTRACK || cmd == APPCOMMAND_MEDIA_STOP;
+        if (media && !ExplorerTray()) {
+          std::thread([cmd] { MediaCommand(cmd); }).detach();
+          return TRUE;
+        }
+        break;
+      }
     }
     return 0;
   }
@@ -1669,7 +1855,7 @@ LRESULT CALLBACK BarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       if (lp && !lstrcmpiW((const wchar_t*)lp, L"intl")) ModulesTimeChanged();
       break;
     case WM_BAR_SETTINGS: {
-      bool floating = b.floating;
+      bool floating = b.floating, allDisplays = b.allDisplays;
       LoadSettings();
       ModulesSync(hwnd, LoadShellSettings());
       LayoutsSync(LoadShellSettings());
@@ -1685,6 +1871,8 @@ LRESULT CALLBACK BarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         ApplyBackdrop(hwnd, Floating());
         Place();
         MaybeAutoHide();
+      } else if (allDisplays != b.allDisplays) {
+        Place();
       }
       return 0;
     }
@@ -1795,6 +1983,30 @@ LRESULT CALLBACK BarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
+LRESULT CALLBACK ExtraProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+  const int i = BarIndex(hwnd);
+  if (i < 0) return DefWindowProcW(hwnd, msg, wp, lp);
+  if ((msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST) || msg == WM_MOUSELEAVE || msg == WM_CAPTURECHANGED || (msg == WM_TIMER && wp == kTipTimer))
+    return BarProc(hwnd, msg, wp, lp);
+  Extra& e = *g_extras[i];
+  switch (msg) {
+    case WM_BAR_APPBAR:
+      if (wp == ABN_POSCHANGED) PlaceExtra(e);
+      else if (wp == ABN_FULLSCREENAPP) {
+        e.fullscreen = lp != 0;
+        SetWindowPos(hwnd, lp ? HWND_BOTTOM : HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+      }
+      return 0;
+    case WM_DPICHANGED:
+      PlaceExtra(e);
+      Paint();
+      return 0;
+    case WM_MOUSEACTIVATE:
+      return MA_NOACTIVATE;
+  }
+  return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
 void MakeFonts() {
   IDWriteFactory* dw = b.gfx.dwrite.Get();
   auto make = [&](const wchar_t* family, DWRITE_FONT_WEIGHT w, float size, ComPtr<IDWriteTextFormat>& out, bool center) {
@@ -1836,6 +2048,9 @@ bool BarCreate(HINSTANCE inst) {
   RegisterClassExW(&wc);
   wc.lpfnWndProc = PeekProc;
   wc.lpszClassName = kPeekClass;
+  RegisterClassExW(&wc);
+  wc.lpfnWndProc = ExtraProc;
+  wc.lpszClassName = kExtraClass;
   RegisterClassExW(&wc);
 
   b.hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP, kBarClass, L"Umbra Bar",
@@ -1906,6 +2121,7 @@ bool BarCreate(HINSTANCE inst) {
 void BarApplyTheme() {
   if (!b.hwnd) return;
   ApplyBackdrop(b.hwnd, Floating());
+  for (const auto& e : g_extras) ApplyBackdrop(e->hwnd, Floating());
   ApplyBackdrop(pk.hwnd, true);
   ApplyBackdrop(tp.hwnd, true);
   ApplyBackdrop(mn.hwnd, true);
@@ -1922,10 +2138,16 @@ void BarLauncherChanged() {
 bool BarSearchAnchor(RECT* r) {
   if (!b.hwnd) return false;
   *r = b.shownRect;
+  POINT p;
+  GetCursorPos(&p);
+  const HMONITOR mon = MonitorFromPoint(p, MONITOR_DEFAULTTONULL);
+  for (const auto& e : g_extras)
+    if (e->mon == mon) *r = e->rect;
   return true;
 }
 
 void BarRestoreTaskbar() {
+  HideSecondaryTaskbars(false);
   if (!b.trayHidden) return;
   b.trayHidden = false;
   if (HWND tray = ExplorerTray()) {
@@ -1962,6 +2184,8 @@ void BarShutdown() {
   b.trayHook = nullptr;
   UnwatchExplorer();
   DeregisterShellHookWindow(b.hwnd);
+  On(-1);
+  while (!g_extras.empty()) DropExtra(g_extras.size() - 1);
   if (b.edge) DestroyWindow(b.edge);
   b.edge = nullptr;
   APPBARDATA abd{sizeof abd};

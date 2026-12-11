@@ -132,8 +132,11 @@ void ShowDesktop() {
   }
 }
 
+std::atomic<bool> g_filesApp{false};
+
 void SystemSync(const ShellSettings& s) {
   g_systemKeys = s.systemPopups || g_noExplorer;
+  g_filesApp = s.filesApp;
   const bool was = withoutExplorer;
   withoutExplorer = s.withoutExplorer;
   if (withoutExplorer && !was) ExplorerMaybeExit(2000);
@@ -142,6 +145,7 @@ void SystemSync(const ShellSettings& s) {
 
 bool SystemOwnsWinKey(DWORD vk, bool shift) {
   if (g_systemKeys && !shift && (vk == 'A' || vk == 'X')) return true;
+  if (g_filesApp && !shift && vk == 'E') return true;
   if (!g_noExplorer) return false;
   if (shift) return vk == 'S';
   return vk == 'D' || vk == 'E' || vk == 'R' || vk == 'I' || vk == 'M' || vk == 'P' || vk == 'U' || vk == 'K' || vk == VK_PAUSE;
@@ -158,7 +162,7 @@ void SystemWinKey(DWORD vk, bool shift) {
     case 'X': BarWinXMenu(); break;
     case 'D':
     case 'M': ShowDesktop(); break;
-    case 'E': open(L"explorer.exe"); break;
+    case 'E': FilesOpen(L""); break;
     case 'R': ShowRunDialog(); break;
     case 'I': open(L"ms-settings:"); break;
     case 'P': open(L"DisplaySwitch.exe"); break;
