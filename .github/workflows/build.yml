@@ -1,0 +1,38 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build
+        shell: cmd
+        run: build.bat
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force pkg/bin, pkg/tools | Out-Null
+          Copy-Item bin/umbra-shell.exe, bin/umbra-index.exe pkg/bin
+          Copy-Item tools/install-shell.ps1, tools/install.ps1, tools/sign.ps1 pkg/tools
+          Copy-Item install.cmd, uninstall.cmd, LICENSE pkg
+          Compress-Archive pkg/* Sub-Umbra-Shell.zip
+          Get-FileHash bin/umbra-shell.exe, bin/umbra-index.exe, Sub-Umbra-Shell.zip -Algorithm SHA256 | Format-List
+      - uses: actions/upload-artifact@v5
+        with:
+          name: Sub-Umbra-Shell
+          path: Sub-Umbra-Shell.zip
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.ref_name }}" Sub-Umbra-Shell.zip --clobber
