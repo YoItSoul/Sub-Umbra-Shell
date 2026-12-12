@@ -256,6 +256,8 @@ WinInfo Info(HWND h) {
   } else if (wi.aumid.empty()) {
     wi.aumid = ProcessAumid(pid);
     if (wi.aumid.empty() && EndsWithText(wi.exe, L"\\windows\\explorer.exe")) wi.aumid = L"Microsoft.Windows.Explorer";
+    wchar_t cls[16];
+    if (wi.aumid.empty() && GetClassNameW(h, cls, 16) && !wcscmp(cls, L"UmbraFiles")) wi.aumid = kFilesAumid;
   }
   if (!frame || !wi.aumid.empty()) b.info[h] = wi;
   return wi;
@@ -459,10 +461,14 @@ void LoadPins() {
     }
   }
   b.pins.clear();
+  wchar_t self[MAX_PATH] = {};
+  GetModuleFileNameW(nullptr, self, MAX_PATH);
   for (const std::wstring& l : lines) {
     size_t tab = l.find(L'\t');
     Pin p = ResolvePin(l.substr(0, tab));
     if (tab != std::wstring::npos && p.aumid.empty()) p.aumid = l.substr(tab + 1);
+    if (p.aumid.empty() && p.exe == Lower(self)) p.aumid = kFilesAumid;
+    if (!_wcsicmp(p.aumid.c_str(), kFilesAumid)) p.name = L"Umbra Files";
     b.pins.push_back(std::move(p));
   }
   SavePins();
@@ -593,6 +599,7 @@ void Activate(HWND h) {
 }
 
 void Launch(const Group& g) {
+  if (!_wcsicmp(g.aumid.c_str(), kFilesAumid)) { FilesOpen(L""); return; }
   if (!g.launch.empty()) ShellExecuteW(nullptr, nullptr, g.launch.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 }
 
@@ -976,6 +983,14 @@ void LoadGroupIcon(Group& g, ID2D1DeviceContext* dc) {
   g.iconTried = true;
   int px = (int)std::lround(32 * b.scale);
   IWICImagingFactory* wic = b.gfx.wic.Get();
+  if (!_wcsicmp(g.aumid.c_str(), kFilesAumid)) {
+    ComPtr<IWICBitmap> wb;
+    if (HICON ic = (HICON)LoadImageW(b.inst, MAKEINTRESOURCEW(kIconFiles), IMAGE_ICON, px, px, 0)) {
+      wic->CreateBitmapFromHICON(ic, &wb);
+      DestroyIcon(ic);
+    }
+    if (wb) { g.icon = BitmapFromWic(dc, wic, wb.Get()); g.ink = IconInk(wic, wb.Get()); return; }
+  }
   const std::wstring cache = IconCachePath(g, px);
   if (ComPtr<IWICBitmapSource> png = LoadPng(wic, cache)) {
     g.icon = BitmapFromWic(dc, wic, png.Get());
@@ -1108,7 +1123,7 @@ void PaintOne() {
   button(x, b.hover == kHitLauncher, false);
   if (!b.logo) {
     int px = (int)std::lround(56 * b.scale);
-    if (HICON ic = (HICON)LoadImageW(b.inst, MAKEINTRESOURCEW(1), IMAGE_ICON, px, px, 0)) {
+    if (HICON ic = (HICON)LoadImageW(b.inst, MAKEINTRESOURCEW(kIconStart), IMAGE_ICON, px, px, 0)) {
       b.logo = BitmapFromIcon(dc, b.gfx.wic.Get(), ic);
       DestroyIcon(ic);
     }

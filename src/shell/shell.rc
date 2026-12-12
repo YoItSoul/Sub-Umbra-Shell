@@ -1,6 +1,8 @@
 #include <winver.h>
 #include "version.h"
 1 ICON "..\\..\\assets\\umbra.ico"
+3 ICON "..\\..\\assets\\umbra-start.ico"
+4 ICON "..\\..\\assets\\umbra-files.ico"
 LANGUAGE 0, 0
 2 RCDATA "..\\..\\bin\\umbra-index.exe"
 LANGUAGE 9, 1

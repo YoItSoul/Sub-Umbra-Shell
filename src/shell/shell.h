@@ -53,6 +53,8 @@ constexpr UINT WM_APP_WINUP = WM_APP + 1, WM_APP_FILES = WM_APP + 2, WM_APP_APPS
 constexpr UINT WM_APP_LOCK = WM_APP + 41;
 constexpr UINT WM_APP_DREW = WM_APP + 72;
 constexpr UINT_PTR kTrimTimer = 9;
+constexpr int kIconStart = 3, kIconFiles = 4;
+constexpr wchar_t kFilesAumid[] = L"StudioBlack.UmbraFiles";
 void Drew();
 extern HWND g_launcherHwnd;
 constexpr UINT WM_APP_SETTINGS = WM_APP + 42;

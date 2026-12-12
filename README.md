@@ -4,7 +4,7 @@
 
 # Sub Umbra Shell
 
-**A faster, calmer taskbar for Windows 11.**
+**A replacement taskbar for Windows 11.**
 
 [![Release](https://img.shields.io/github/v/release/YoItSoul/Sub-Umbra-Shell?style=flat-square&color=7c6cf0&label=release)](https://github.com/YoItSoul/Sub-Umbra-Shell/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/YoItSoul/Sub-Umbra-Shell/total?style=flat-square&color=2b2b36)](https://github.com/YoItSoul/Sub-Umbra-Shell/releases)
@@ -19,24 +19,25 @@
 
 </div>
 
-## What you get
+## Features
 
-- **A new taskbar.** Your apps and windows with live previews. Docked or floating, and it can hide until you need it.
-- **Instant search.** Press the Win key and type. Apps and files show up as you type.
-- **A better Alt+Tab.** Tap it to jump back to your last window, or hold it to see every window live.
-- **A tidy tray.** Your tray icons in one clean panel.
-- **Light on your PC.** It uses no CPU while you're not using it.
+- A taskbar with live window previews. It can sit docked or floating, auto-hide, and show on every display.
+- Press the Win key and start typing to find apps, files and settings.
+- Tap Alt+Tab to go back to the last window, or hold it to see all your windows.
+- Tray icons are kept together in one panel.
+- Optional extras: window layouts, its own volume and quick settings panels, and Umbra Files, a file manager.
+- It uses no CPU while you aren't using it.
 
 ## Install
 
-[Download `Sub-Umbra-Shell.exe`](https://github.com/YoItSoul/Sub-Umbra-Shell/releases/latest) and run it. It keeps itself up to date.
-To remove it, go to **Settings > Apps**.
+[Download `Sub-Umbra-Shell.exe`](https://github.com/YoItSoul/Sub-Umbra-Shell/releases/latest) and run it. It updates itself.
+You can uninstall it from **Settings > Apps**.
 
 ## Also from Studio Black
 
-[**Sub Umbra Browser**](https://github.com/YoItSoul/Sub-Umbra-Browser): a quiet, dark, private browser. The shell matches its theme.
+[**Sub Umbra Browser**](https://github.com/YoItSoul/Sub-Umbra-Browser) is a private browser for Windows. The shell uses the same colors.
 
-If Sub Umbra Shell is useful to you, you can [support it on Ko-fi](https://ko-fi.com/studioblack).
+You can [support Sub Umbra Shell on Ko-fi](https://ko-fi.com/studioblack).
 
 *Sub umbra* is Latin for "under the shadow", from Psalm 17:8: "hide me under the shadow of thy wings".
 

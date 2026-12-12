@@ -3406,7 +3406,7 @@ int FilesMain(const wchar_t* cmd) {
     if (auto mode = (int(WINAPI*)(int))GetProcAddress(ux, MAKEINTRESOURCEA(135))) mode(2);
     if (auto flush = (void(WINAPI*)())GetProcAddress(ux, MAKEINTRESOURCEA(136))) flush();
   }
-  SetCurrentProcessExplicitAppUserModelID(L"StudioBlack.UmbraFiles");
+  SetCurrentProcessExplicitAppUserModelID(kFilesAumid);
   g_theme = LoadTheme();
   {
     SHELLSTATEW ss{};
@@ -3416,16 +3416,13 @@ int FilesMain(const wchar_t* cmd) {
     g_shared.showSuper = ss.fShowSuperHidden;
   }
   HINSTANCE inst = GetModuleHandleW(nullptr);
-  SHSTOCKICONINFO big{sizeof big}, little{sizeof little};
-  SHGetStockIconInfo(SIID_FOLDER, SHGSI_ICON | SHGSI_LARGEICON, &big);
-  SHGetStockIconInfo(SIID_FOLDER, SHGSI_ICON | SHGSI_SMALLICON, &little);
   WNDCLASSEXW wc{sizeof wc};
   wc.style = CS_DBLCLKS;
   wc.lpfnWndProc = Proc;
   wc.hInstance = inst;
   wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-  wc.hIcon = big.hIcon;
-  wc.hIconSm = little.hIcon;
+  wc.hIcon = (HICON)LoadImageW(inst, MAKEINTRESOURCEW(kIconFiles), IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), 0);
+  wc.hIconSm = (HICON)LoadImageW(inst, MAKEINTRESOURCEW(kIconFiles), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
   wc.lpszClassName = kClass;
   RegisterClassExW(&wc);
   MemMark(L"class");
